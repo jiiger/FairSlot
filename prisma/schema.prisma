@@ -1,0 +1,213 @@
+// prisma/schema.prisma
+// 约束补充说明（在固定独立 Prisma SQL Migration 文件中追加，禁止后续 migrate dev 误删）：
+// 1. User:          CHECK ("creditScore" >= 0 AND "creditScore" <= 100)
+// 2. Reservation:   CHECK ("startSlot" >= 0 AND "endSlot" >= "startSlot" AND "quotaCost" >= 0 AND "tempLeaveCount" >= 0)
+// 3. SpaceNode:     CREATE INDEX "SpaceNode_venueId_path_prefix_idx" ON "SpaceNode" ("venueId", "path" text_pattern_ops);
+// 4. WaitlistEntry: CREATE UNIQUE INDEX "WaitlistEntry_active_uniq" ON "WaitlistEntry" ("userId", "resourceId", "bookingDate", "startSlot", "endSlot") WHERE "status" IN ('WAITING', 'OFFERED');
+// 5. Reservation:   CREATE UNIQUE INDEX "Reservation_active_code_uniq" ON "Reservation" ("venueId", "checkinCode") WHERE "status" IN ('CONFIRMED', 'CHECKED_IN', 'TEMP_LEAVE');
+// 6. 虚拟时钟一致性：禁用 @updatedAt 隐式时间注入，应用层所有写操作（含 CAS updateMany）均通过注入的 Clock.now() 显式写入 createdAt/updatedAt
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")          // Neon Pooled Connection (PgBouncer)
+  directUrl = env("DATABASE_URL_UNPOOLED") // Neon Direct Connection (用于 prisma migrate)
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum ReservationStatus {
+  HOLDING
+  CONFIRMED
+  CHECKED_IN
+  TEMP_LEAVE
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+  EXPIRED
+}
+
+enum WaitlistStatus {
+  WAITING
+  OFFERED
+  FULFILLED
+  EXPIRED
+  CANCELLED
+}
+
+model User {
+  id           String          @id @default(cuid())
+  email        String          @unique
+  passwordHash String
+  name         String
+  role         UserRole        @default(USER)
+  creditScore  Int             @default(100)
+  bannedUntil  DateTime?
+  createdAt    DateTime        @default(now())
+
+  reservations Reservation[]
+  waitlists    WaitlistEntry[]
+  creditLogs   CreditLedger[]
+}
+
+model Venue {
+  id              String        @id @default(cuid())
+  slug            String        @unique
+  name            String
+  description     String?
+  scenarioType    String
+  attributeSchema Json
+  defaultPolicy   Json
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+
+  spaceNodes      SpaceNode[]
+  resources       Resource[]
+  reservations    Reservation[]
+}
+
+model SpaceNode {
+  id             String      @id @default(cuid())
+  venueId        String
+  parentId       String?
+  slug           String
+  name           String
+  nodeType       String
+  path           String
+  depth          Int         @default(0)
+  policyOverride Json?
+  isActive       Boolean     @default(true)
+  createdAt      DateTime    @default(now())
+
+  venue          Venue       @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  parent         SpaceNode?  @relation("SpaceTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children       SpaceNode[] @relation("SpaceTree")
+  resources      Resource[]
+
+  @@unique([venueId, path])
+  @@index([parentId])
+}
+
+model Resource {
+  id           String          @id @default(cuid())
+  venueId      String
+  spaceNodeId  String
+  name         String
+  code         String
+  attributes   Json
+  isAvailable  Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+
+  venue        Venue           @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  spaceNode    SpaceNode       @relation(fields: [spaceNodeId], references: [id], onDelete: Cascade)
+  reservations Reservation[]
+  occupancies  SlotOccupancy[]
+  waitlists    WaitlistEntry[]
+
+  @@unique([venueId, code])
+  @@index([venueId, spaceNodeId])
+  @@index([attributes], type: Gin)
+}
+
+model Reservation {
+  id                String            @id @default(cuid())
+  userId            String
+  venueId           String
+  resourceId        String
+  waitlistEntryId   String?           @unique
+  bookingDate       String
+  startSlot         Int
+  endSlot           Int
+  startAt           DateTime
+  endAt             DateTime
+  checkinDeadlineAt DateTime
+  quotaCost         Int               @default(0)
+  tempLeaveCount    Int               @default(0)
+  status            ReservationStatus @default(CONFIRMED)
+  checkinCode       String
+  cancelReason      String?
+  policySnapshot    Json
+  holdExpiresAt     DateTime?
+  tempLeaveUntil    DateTime?
+  checkedInAt       DateTime?
+  completedAt       DateTime?
+  cancelledAt       DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime
+
+  user              User              @relation(fields: [userId], references: [id])
+  venue             Venue             @relation(fields: [venueId], references: [id])
+  resource          Resource          @relation(fields: [resourceId], references: [id])
+  waitlistEntry     WaitlistEntry?    @relation(fields: [waitlistEntryId], references: [id])
+  occupancies       SlotOccupancy[]
+  creditLogs        CreditLedger[]
+
+  @@index([userId, venueId, bookingDate, status])
+  @@index([venueId, bookingDate])
+  @@index([venueId, checkinCode, status])
+  @@index([status, holdExpiresAt])
+  @@index([status, tempLeaveUntil])
+  @@index([status, checkinDeadlineAt])
+  @@index([status, endAt])
+}
+
+model SlotOccupancy {
+  id            String      @id @default(cuid())
+  resourceId    String
+  reservationId String
+  bookingDate   String
+  slotIndex     Int
+
+  resource      Resource    @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  @@unique([resourceId, bookingDate, slotIndex])
+  @@index([reservationId])
+}
+
+model WaitlistEntry {
+  id                 String         @id @default(cuid())
+  userId             String
+  resourceId         String
+  bookingDate        String
+  startSlot          Int
+  endSlot            Int
+  status             WaitlistStatus @default(WAITING)
+  expiresAt          DateTime
+  createdAt          DateTime       @default(now())
+
+  user               User           @relation(fields: [userId], references: [id])
+  resource           Resource       @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  offeredReservation Reservation?
+
+  @@index([resourceId, bookingDate, status, createdAt])
+  @@index([userId, resourceId, bookingDate, status])
+  @@index([status, expiresAt])
+}
+
+model CreditLedger {
+  id            String       @id @default(cuid())
+  userId        String
+  reservationId String?
+  delta         Int
+  balanceAfter  Int
+  reason        String
+  createdAt     DateTime     @default(now())
+
+  user          User         @relation(fields: [userId], references: [id])
+  reservation   Reservation? @relation(fields: [reservationId], references: [id])
+
+  @@index([userId, createdAt])
+}
+
+model SystemConfig {
+  key       String   @id
+  value     String
+  updatedAt DateTime
+}
