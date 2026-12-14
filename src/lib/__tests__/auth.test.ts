@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { POST as loginHandler } from "@/app/api/auth/login/route";
 import { POST as logoutHandler } from "@/app/api/auth/logout/route";
 import {
   SESSION_COOKIE_NAME,
@@ -161,6 +162,31 @@ describe("M1 账号鉴权与安全守卫模块单元测试 (AC-AUTH-01 ~ AC-AUTH
     if (!deletedRes.ok) {
       expect(deletedRes.response.status).toBe(401);
     }
+
+    // 畸形百分号编码 Cookie 不抛 500，安全降级为未登录 (401)
+    const malformedCookieReq = new Request("http://localhost/api/auth/me", {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=%E0%A4%A` },
+    });
+    expect(extractSessionTokenFromRequest(malformedCookieReq)).toBeNull();
+    const malformedRes = await requireAuth(malformedCookieReq, { db, secret: TEST_JWT_SECRET });
+    expect(malformedRes.ok).toBe(false);
+    if (!malformedRes.ok) {
+      expect(malformedRes.response.status).toBe(401);
+    }
+
+    // 登录接口遇到畸形 JSON 返回 400 VALIDATION_ERROR
+    const badJsonLoginRes = await loginHandler(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{bad-json",
+      }),
+    );
+    expect(badJsonLoginRes.status).toBe(400);
+    expect(await badJsonLoginRes.json()).toMatchObject({
+      ok: false,
+      error: { code: "VALIDATION_ERROR" },
+    });
 
     // Cookie 安全选项与退出登录清 Cookie
     expect(getSessionCookieOptions(true)).toMatchObject({

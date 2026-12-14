@@ -147,7 +147,34 @@ export async function advanceVirtualClock(
     return applyClockAdvance(options.db, deltaMinutes, realNowProvider);
   }
 
-  return prisma.$transaction((tx) => applyClockAdvance(tx, deltaMinutes, realNowProvider));
+  return prisma.$transaction(async (tx) => {
+    const seedNow = new Date(realNowProvider());
+    // 先确保行存在，再以 FOR UPDATE 排他行锁串行化并发快进，杜绝 READ COMMITTED 下的丢更新
+    await tx.$executeRaw`
+      INSERT INTO "SystemConfig" ("key", "value", "updatedAt")
+      VALUES (${VIRTUAL_CLOCK_OFFSET_KEY}, '0', ${seedNow})
+      ON CONFLICT ("key") DO NOTHING
+    `;
+    const rows = await tx.$queryRaw<Array<{ value: string }>>`
+      SELECT "value"
+      FROM "SystemConfig"
+      WHERE "key" = ${VIRTUAL_CLOCK_OFFSET_KEY}
+      FOR UPDATE
+    `;
+    const previousOffsetMs = parseClockOffsetMs(rows[0]?.value);
+    const currentOffsetMs = previousOffsetMs + deltaMinutes * MS_PER_MINUTE;
+    const now = new Date(realNowProvider() + currentOffsetMs);
+
+    await tx.systemConfig.update({
+      where: { key: VIRTUAL_CLOCK_OFFSET_KEY },
+      data: {
+        value: String(currentOffsetMs),
+        updatedAt: now,
+      },
+    });
+
+    return { previousOffsetMs, currentOffsetMs, now };
+  });
 }
 
 /**

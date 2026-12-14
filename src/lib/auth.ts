@@ -189,7 +189,12 @@ export function extractSessionTokenFromRequest(request: Request): string | null 
     }
     const name = trimmed.slice(0, eqIndex).trim();
     if (name === SESSION_COOKIE_NAME) {
-      return decodeURIComponent(trimmed.slice(eqIndex + 1).trim());
+      const rawValue = trimmed.slice(eqIndex + 1).trim();
+      try {
+        return decodeURIComponent(rawValue);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
