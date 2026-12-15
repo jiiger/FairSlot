@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ApiResponse, AuthUserData, SafeUserDto } from "@/lib/contracts";
+import type { ApiResponse, AuthUserData, DemoUserId, SafeUserDto } from "@/lib/contracts";
 
 export const AUTH_ME_QUERY_KEY = ["auth", "me"] as const;
 
@@ -39,6 +39,28 @@ export function useLogout() {
     },
     onSuccess: () => {
       queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
+    },
+  });
+}
+
+export function useDemoSwitch() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (userId: DemoUserId): Promise<SafeUserDto> => {
+      const res = await fetch("/api/auth/demo-switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ userId }),
+      });
+      const payload = (await res.json()) as ApiResponse<AuthUserData>;
+      if (!res.ok || !payload.ok) {
+        throw new Error(!payload.ok ? payload.error.message : "演示角色切换失败");
+      }
+      return payload.data.user;
+    },
+    onSuccess: (user) => {
+      queryClient.setQueryData(AUTH_ME_QUERY_KEY, user);
     },
   });
 }
