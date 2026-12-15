@@ -19,7 +19,7 @@ import {
   type AuthDbClient,
   type SafeUserDbRecord,
 } from "../auth";
-import { LoginInputSchema } from "../contracts";
+import { DemoSwitchInputSchema, LoginInputSchema } from "../contracts";
 
 const TEST_JWT_SECRET = "fairslot-test-jwt-secret-32-chars-minimum";
 
@@ -314,5 +314,15 @@ describe("M1 账号鉴权与安全守卫模块单元测试 (AC-AUTH-01 ~ AC-AUTH
         env,
       ).ok,
     ).toBe(true);
+  });
+
+  it("DemoSwitchInputSchema 仅放行确定性预设演示账号白名单", () => {
+    expect(DemoSwitchInputSchema.safeParse({ userId: "user_demo_a" }).success).toBe(true);
+    expect(DemoSwitchInputSchema.safeParse({ userId: "user_demo_b" }).success).toBe(true);
+    expect(DemoSwitchInputSchema.safeParse({ userId: "user_demo_admin" }).success).toBe(true);
+    expect(DemoSwitchInputSchema.safeParse({ userId: "user_arbitrary" }).success).toBe(false);
+    expect(
+      DemoSwitchInputSchema.safeParse({ userId: "user_demo_a", extra: true }).success,
+    ).toBe(false);
   });
 });

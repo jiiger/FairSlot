@@ -42,3 +42,23 @@ export const LogoutDataSchema = z.object({
 });
 
 export type LogoutData = z.infer<typeof LogoutDataSchema>;
+
+/**
+ * 确定性演示账号固定主键白名单（用于答辩快捷切换与 seed.ts 幂等重置）
+ */
+export const DEMO_USER_IDS = [
+  "user_demo_a",
+  "user_demo_b",
+  "user_demo_admin",
+] as const;
+
+export const DemoUserIdSchema = z.enum(DEMO_USER_IDS);
+export type DemoUserId = z.infer<typeof DemoUserIdSchema>;
+
+export const DemoSwitchInputSchema = z
+  .object({
+    userId: DemoUserIdSchema,
+  })
+  .strict();
+
+export type DemoSwitchInput = z.infer<typeof DemoSwitchInputSchema>;
