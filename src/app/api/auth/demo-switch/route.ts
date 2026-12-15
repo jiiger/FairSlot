@@ -7,6 +7,7 @@ import {
   signSessionToken,
   toSafeUserDto,
 } from "@/lib/auth";
+import { getDbClock } from "@/lib/clock";
 import { DemoSwitchInputSchema } from "@/lib/contracts";
 import { prisma } from "@/lib/prisma";
 
@@ -38,7 +39,11 @@ export async function POST(request: Request) {
   }
 
   const token = await signSessionToken({ sub: user.id, role: user.role });
-  const response = jsonSuccess({ user: toSafeUserDto(user) }, 200);
+  const clock = await getDbClock();
+  const response = jsonSuccess(
+    { user: toSafeUserDto(user), serverNow: clock.now().toISOString() },
+    200,
+  );
   setSessionCookie(response, token);
   return response;
 }

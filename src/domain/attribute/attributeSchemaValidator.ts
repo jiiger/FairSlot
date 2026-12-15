@@ -9,8 +9,10 @@ import {
 import { DomainError } from "@/domain/errors";
 
 export interface ParsedAttributeFilters {
-  /** 可直接下推 PostgreSQL JSONB `@>` GIN 索引的精确等值子集（boolean / select） */
+  /** 所有校验通过后的精确等值子集（boolean / select），用于内存侧精确校验 */
   exactMatches: Record<string, boolean | string>;
+  /** 可安全下推 PostgreSQL JSONB `@>` GIN 索引的精确等值子集（排除恰好等于 defaultValue 的项，防漏召回历史缺失键资源） */
+  ginPushdownMatches: Record<string, boolean | string>;
   /** 数值闭区间条件（min / max） */
   numberRanges: Record<string, NumberRangeFilter>;
   /** 所有校验通过后的规范化筛选映射 */
@@ -268,13 +270,14 @@ export function parseAttributeFilters(
   rawFilters: unknown,
 ): ParsedAttributeFilters {
   if (rawFilters === undefined || rawFilters === null) {
-    return { exactMatches: {}, numberRanges: {}, normalized: {} };
+    return { exactMatches: {}, ginPushdownMatches: {}, numberRanges: {}, normalized: {} };
   }
   if (!isPlainRecord(rawFilters)) {
     throw new DomainError("VALIDATION_ERROR", "筛选条件必须为 JSON 对象", "filters");
   }
   const fieldByKey = new Map(schema.map((field) => [field.key, field]));
   const exactMatches: Record<string, boolean | string> = {};
+  const ginPushdownMatches: Record<string, boolean | string> = {};
   const numberRanges: Record<string, NumberRangeFilter> = {};
   const normalized: AttributeFilterMap = {};
 
@@ -296,9 +299,12 @@ export function parseAttributeFilters(
       const value = validateSingleFieldValue(field, rawValue) as boolean | string;
       exactMatches[key] = value;
       normalized[key] = value;
+      if (field.defaultValue === undefined || value !== field.defaultValue) {
+        ginPushdownMatches[key] = value;
+      }
     }
   }
-  return { exactMatches, numberRanges, normalized };
+  return { exactMatches, ginPushdownMatches, numberRanges, normalized };
 }
 
 /**

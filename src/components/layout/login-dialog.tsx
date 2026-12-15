@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { AUTH_ME_QUERY_KEY } from "@/hooks/useAuthUser";
+import { AUTH_ME_QUERY_KEY, type AuthSessionState } from "@/hooks/useAuthUser";
 import { LoginInputSchema, type ApiResponse, type AuthUserData, type LoginInput } from "@/lib/contracts";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -56,7 +56,11 @@ export function LoginDialog() {
         setServerError(!payload.ok ? payload.error.message : "登录失败，请稍后重试");
         return;
       }
-      queryClient.setQueryData(AUTH_ME_QUERY_KEY, payload.data.user);
+      queryClient.setQueryData<AuthSessionState>(AUTH_ME_QUERY_KEY, (prev) => ({
+        user: payload.data.user,
+        serverNow: payload.data.serverNow ?? prev?.serverNow ?? null,
+      }));
+      void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
       reset();
       setOpen(false);
     } catch {

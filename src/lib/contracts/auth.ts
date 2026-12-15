@@ -33,6 +33,8 @@ export type SessionPayload = z.infer<typeof SessionPayloadSchema>;
 
 export const AuthUserDataSchema = z.object({
   user: SafeUserDtoSchema,
+  /** 服务端虚拟时钟当前时刻（ISO UTC），供前端精确判定封禁冷却是否仍在生效 */
+  serverNow: z.string().datetime().optional(),
 });
 
 export type AuthUserData = z.infer<typeof AuthUserDataSchema>;

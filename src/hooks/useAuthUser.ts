@@ -5,27 +5,47 @@ import type { ApiResponse, AuthUserData, DemoUserId, SafeUserDto } from "@/lib/c
 
 export const AUTH_ME_QUERY_KEY = ["auth", "me"] as const;
 
-async function fetchCurrentUser(): Promise<SafeUserDto | null> {
+export interface AuthSessionState {
+  user: SafeUserDto | null;
+  serverNow: string | null;
+}
+
+async function fetchCurrentSession(): Promise<AuthSessionState> {
   const res = await fetch("/api/auth/me", {
     method: "GET",
     credentials: "include",
   });
   if (res.status === 401) {
-    return null;
+    return { user: null, serverNow: null };
   }
   if (!res.ok) {
     throw new Error("获取当前登录态失败");
   }
   const payload = (await res.json()) as ApiResponse<AuthUserData>;
-  return payload.ok ? payload.data.user : null;
+  if (!payload.ok) {
+    return { user: null, serverNow: null };
+  }
+  return {
+    user: payload.data.user,
+    serverNow: payload.data.serverNow ?? null,
+  };
+}
+
+export function useAuthSession() {
+  return useQuery({
+    queryKey: AUTH_ME_QUERY_KEY,
+    queryFn: fetchCurrentSession,
+    retry: false,
+  });
 }
 
 export function useAuthUser() {
-  return useQuery({
-    queryKey: AUTH_ME_QUERY_KEY,
-    queryFn: fetchCurrentUser,
-    retry: false,
-  });
+  const query = useAuthSession();
+  return {
+    ...query,
+    data: query.data?.user ?? null,
+    serverNow: query.data?.serverNow ?? null,
+  };
 }
 
 export function useLogout() {
@@ -38,7 +58,10 @@ export function useLogout() {
       });
     },
     onSuccess: () => {
-      queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
+      queryClient.setQueryData<AuthSessionState>(AUTH_ME_QUERY_KEY, {
+        user: null,
+        serverNow: null,
+      });
     },
   });
 }
@@ -46,7 +69,7 @@ export function useLogout() {
 export function useDemoSwitch() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (userId: DemoUserId): Promise<SafeUserDto> => {
+    mutationFn: async (userId: DemoUserId): Promise<AuthUserData> => {
       const res = await fetch("/api/auth/demo-switch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -57,10 +80,13 @@ export function useDemoSwitch() {
       if (!res.ok || !payload.ok) {
         throw new Error(!payload.ok ? payload.error.message : "演示角色切换失败");
       }
-      return payload.data.user;
+      return payload.data;
     },
-    onSuccess: (user) => {
-      queryClient.setQueryData(AUTH_ME_QUERY_KEY, user);
+    onSuccess: (data) => {
+      queryClient.setQueryData<AuthSessionState>(AUTH_ME_QUERY_KEY, {
+        user: data.user,
+        serverNow: data.serverNow ?? null,
+      });
     },
   });
 }

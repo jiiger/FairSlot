@@ -156,6 +156,17 @@ describe("PolicyResolver - 白名单递归深合并与不变量校验 (BR-SPACE-
     expect(resolved.fulfillment.checkinGraceMinutes).toBe(15);
     expect(resolved.credit.minScoreToBook).toBe(60);
     expect(resolved.credit.cancelPenalty).toEqual(base.credit.cancelPenalty);
+
+    // 反向局部覆盖：仅覆盖 weightRules 与 noShowPenalty，沿用父级 defaultWeight 与 minScoreToBook
+    const resolvedReverse = mergeSinglePolicyOverride(base, {
+      quota: {
+        weightRules: [{ daysOfWeek: [7], startMinute: 600, endMinute: 720, weight: 4 }],
+      },
+      credit: { noShowPenalty: 35 },
+    });
+    expect(resolvedReverse.quota.defaultWeight).toBe(base.quota.defaultWeight);
+    expect(resolvedReverse.credit.minScoreToBook).toBe(base.credit.minScoreToBook);
+    expect(resolvedReverse.credit.noShowPenalty).toBe(35);
   });
 
   it("应物理拒绝子节点覆写白名单外受保护字段（slotDurationMinutes / quota.mode / 总额上限 / 候补窗口）", () => {

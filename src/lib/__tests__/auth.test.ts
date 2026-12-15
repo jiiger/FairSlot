@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { POST as demoSwitchHandler } from "@/app/api/auth/demo-switch/route";
 import { POST as loginHandler } from "@/app/api/auth/login/route";
 import { POST as logoutHandler } from "@/app/api/auth/logout/route";
+import { GET as meHandler } from "@/app/api/auth/me/route";
 import {
   SESSION_COOKIE_NAME,
   extractSessionTokenFromRequest,
@@ -324,5 +326,55 @@ describe("M1 账号鉴权与安全守卫模块单元测试 (AC-AUTH-01 ~ AC-AUTH
     expect(
       DemoSwitchInputSchema.safeParse({ userId: "user_demo_a", extra: true }).success,
     ).toBe(false);
+  });
+
+  it("GET /api/auth/me 与 POST /api/auth/demo-switch Route Handler 边界响应符合契约", async () => {
+    const unauthMe = await meHandler(new Request("http://localhost/api/auth/me"));
+    expect(unauthMe.status).toBe(401);
+    expect(await unauthMe.json()).toMatchObject({
+      ok: false,
+      error: { code: "UNAUTHORIZED" },
+    });
+
+    const prevSwitch = process.env.ENABLE_DEMO_SWITCH;
+    try {
+      process.env.ENABLE_DEMO_SWITCH = "false";
+      const closedRes = await demoSwitchHandler(
+        new Request("http://localhost/api/auth/demo-switch", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ userId: "user_demo_a" }),
+        }),
+      );
+      expect(closedRes.status).toBe(403);
+
+      process.env.ENABLE_DEMO_SWITCH = "true";
+      const badJsonRes = await demoSwitchHandler(
+        new Request("http://localhost/api/auth/demo-switch", {
+          method: "POST",
+          body: "{bad",
+        }),
+      );
+      expect(badJsonRes.status).toBe(400);
+
+      const badUserIdRes = await demoSwitchHandler(
+        new Request("http://localhost/api/auth/demo-switch", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ userId: "not_allowed" }),
+        }),
+      );
+      expect(badUserIdRes.status).toBe(400);
+      expect(await badUserIdRes.json()).toMatchObject({
+        ok: false,
+        error: { code: "VALIDATION_ERROR" },
+      });
+    } finally {
+      if (prevSwitch === undefined) {
+        delete process.env.ENABLE_DEMO_SWITCH;
+      } else {
+        process.env.ENABLE_DEMO_SWITCH = prevSwitch;
+      }
+    }
   });
 });

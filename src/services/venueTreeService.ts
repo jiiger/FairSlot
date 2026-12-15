@@ -361,14 +361,15 @@ export async function searchVenueResources(input: {
     const { metaById } = resolveVenueSpaceNodes(venue.isActive, defaultPolicy, nodeRows);
 
     // 组合 SQL：使用 LIKE 'path%' 命中 SpaceNode_venueId_path_prefix_idx (text_pattern_ops)，
-    // 使用 attributes @> $json::jsonb 命中 Resource_attributes_idx (GIN)
+    // 仅将与 defaultValue 不同的精确等值项下推 attributes @> $json::jsonb 命中 GIN 索引，
+    // 等于 defaultValue 的筛选项交由 normalizeHistoricalAttributes + matchesAttributeFilters 兜底，避免漏召回历史缺失键资源
     const conditions: Prisma.Sql[] = [Prisma.sql`r."venueId" = ${venue.id}`];
     if (appliedNodePath) {
       const likePattern = `${appliedNodePath}%`;
       conditions.push(Prisma.sql`sn."path" LIKE ${likePattern}`);
     }
-    if (Object.keys(parsedFilters.exactMatches).length > 0) {
-      const exactJson = JSON.stringify(parsedFilters.exactMatches);
+    if (Object.keys(parsedFilters.ginPushdownMatches).length > 0) {
+      const exactJson = JSON.stringify(parsedFilters.ginPushdownMatches);
       conditions.push(Prisma.sql`r."attributes" @> ${exactJson}::jsonb`);
     }
 

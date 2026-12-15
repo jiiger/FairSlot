@@ -84,7 +84,7 @@ export function AppHeader({ demoSwitchEnabled }: AppHeaderProps) {
   const setActiveVenueSlug = useAppStore((s) => s.setActiveVenueSlug);
   const setLoginDialogOpen = useAppStore((s) => s.setLoginDialogOpen);
 
-  const { data: user, isLoading } = useAuthUser();
+  const { data: user, serverNow, isLoading } = useAuthUser();
   const { data: venuesData } = useVenues();
   const logout = useLogout();
   const demoSwitch = useDemoSwitch();
@@ -96,7 +96,11 @@ export function AppHeader({ demoSwitchEnabled }: AppHeaderProps) {
   const activeVenue =
     venues.find((v) => v.slug === activeVenueSlug) ?? venues[0] ?? null;
 
-  const isUserBanned = Boolean(user?.bannedUntil);
+  const isUserBanned = Boolean(
+    user?.bannedUntil &&
+      (serverNow === null ||
+        new Date(user.bannedUntil).getTime() > new Date(serverNow).getTime()),
+  );
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/90 backdrop-blur-md">

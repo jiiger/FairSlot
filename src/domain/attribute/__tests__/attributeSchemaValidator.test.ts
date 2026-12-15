@@ -194,20 +194,56 @@ describe("AttributeSchemaValidator - 动态筛选解析与 AND 组合匹配 (BR-
     const empty1 = parseAttributeFilters(GARAGE_SCHEMA, undefined);
     const empty2 = parseAttributeFilters(GARAGE_SCHEMA, { hasFastCharger: undefined, bayWidth: null });
 
-    expect(empty1).toEqual({ exactMatches: {}, numberRanges: {}, normalized: {} });
-    expect(empty2).toEqual({ exactMatches: {}, numberRanges: {}, normalized: {} });
+    expect(empty1).toEqual({
+      exactMatches: {},
+      ginPushdownMatches: {},
+      numberRanges: {},
+      normalized: {},
+    });
+    expect(empty2).toEqual({
+      exactMatches: {},
+      ginPushdownMatches: {},
+      numberRanges: {},
+      normalized: {},
+    });
     expect(matchesAttributeFilters({ heightLimit: 2.2 }, empty1)).toBe(true);
   });
 
-  it("应拆分 boolean/select 精确等值与 number 区间，并精准执行闭区间 AND 匹配", () => {
+  it("应拆分 boolean/select 精确等值与 number 区间，并精准区分 GIN 下推子集与单边区间", () => {
     const parsed = parseAttributeFilters(GARAGE_SCHEMA, {
       hasFastCharger: true,
       bayWidth: "宽体",
       heightLimit: { min: 2.2, max: 2.8 },
     });
 
+    // hasFastCharger=true (≠ defaultValue false)、bayWidth="宽体" (≠ defaultValue "标准")，均可安全下推 GIN
     expect(parsed.exactMatches).toEqual({ hasFastCharger: true, bayWidth: "宽体" });
+    expect(parsed.ginPushdownMatches).toEqual({ hasFastCharger: true, bayWidth: "宽体" });
     expect(parsed.numberRanges).toEqual({ heightLimit: { min: 2.2, max: 2.8 } });
+
+    // 当筛选值恰好等于 defaultValue 时，不下推 GIN @> 以避免漏召回历史缺失该键的资源；无默认值字段可安全下推
+    const defaultValueFilter = parseAttributeFilters(GARAGE_SCHEMA, {
+      hasFastCharger: false,
+      bayWidth: "标准",
+      optionalRemark: "A",
+    });
+    expect(defaultValueFilter.exactMatches).toEqual({
+      hasFastCharger: false,
+      bayWidth: "标准",
+      optionalRemark: "A",
+    });
+    expect(defaultValueFilter.ginPushdownMatches).toEqual({ optionalRemark: "A" });
+
+    // 单边 min 与单边 max 闭区间解析与匹配
+    const minOnly = parseAttributeFilters(GARAGE_SCHEMA, { heightLimit: { min: 2.4 } });
+    expect(minOnly.numberRanges).toEqual({ heightLimit: { min: 2.4 } });
+    expect(matchesAttributeFilters({ heightLimit: 2.4 }, minOnly)).toBe(true);
+    expect(matchesAttributeFilters({ heightLimit: 2.39 }, minOnly)).toBe(false);
+
+    const maxOnly = parseAttributeFilters(GARAGE_SCHEMA, { heightLimit: { max: 2.4 } });
+    expect(maxOnly.numberRanges).toEqual({ heightLimit: { max: 2.4 } });
+    expect(matchesAttributeFilters({ heightLimit: 2.4 }, maxOnly)).toBe(true);
+    expect(matchesAttributeFilters({ heightLimit: 2.41 }, maxOnly)).toBe(false);
 
     // 边界命中（min 与 max 闭区间）
     expect(
