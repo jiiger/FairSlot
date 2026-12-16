@@ -2,11 +2,11 @@
 
 import {
   Building2,
-  CalendarRange,
   Layers,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { SlotGridMatrix } from "@/components/booking/slot-grid-matrix";
 import { formatVenueQuotaBadge } from "@/components/layout/app-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -188,32 +188,14 @@ export default function HomePage() {
             </CardContent>
           </Card>
 
-          {/* Day 3 时间网格选座承接栏 */}
-          <Card className="border-dashed">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <CalendarRange className="h-4 w-4 text-blue-600" />
-                  00:00 锚定单日时间网格选座矩阵
-                </CardTitle>
-                <Badge variant="outline">Day 3 接入</Badge>
-              </div>
-              <CardDescription>
-                {selectedResource ? (
-                  <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-700">
-                    已锁定目标资源：
-                    <strong className="font-semibold text-blue-700">
-                      {selectedResource.name} ({selectedResource.code})
-                    </strong>
-                    · 准入信用 ≥ {selectedResource.effectivePolicySummary.minScoreToBook} 分 ·
-                    单槽 {selectedResource.effectivePolicySummary.slotDurationMinutes} 分钟
-                  </span>
-                ) : (
-                  "点击上方任一可用资源卡片即可选中目标；Day 3 将在此挂载连续多槽框选、实时配额预览与 409 转候补。"
-                )}
-              </CardDescription>
-            </CardHeader>
-          </Card>
+          {/* Day 3：00:00 锚定单日时间网格选座矩阵 */}
+          <SlotGridMatrix
+            key={selectedResource?.id ?? "none"}
+            resourceId={selectedResource?.id ?? null}
+            resourceFallback={selectedResource}
+            user={user}
+            onRequireLogin={() => setLoginDialogOpen(true)}
+          />
         </div>
       </section>
 

@@ -5,7 +5,6 @@ import {
   parseAttributeFilters,
   validateAttributeSchema,
 } from "@/domain/attribute/attributeSchemaValidator";
-import { DomainError } from "@/domain/errors";
 import {
   assertValidMaterializedPath,
   resolveEffectivePolicy,
@@ -13,7 +12,6 @@ import {
 } from "@/domain/policy/policyResolver";
 import {
   SpaceNodePolicyOverrideSchema,
-  type ApiErrorCode,
   type AttributeSchemaDef,
   type ResourceEffectivePolicySummary,
   type ResourceItemDto,
@@ -26,35 +24,9 @@ import {
   type VenueTreeData,
 } from "@/lib/contracts";
 import { prisma } from "@/lib/prisma";
+import { ServiceError, toServiceError } from "./errors";
 
-export class ServiceError extends Error {
-  readonly status: number;
-  readonly code: ApiErrorCode;
-  readonly details?: unknown;
-
-  constructor(status: number, code: ApiErrorCode, message: string, details?: unknown) {
-    super(message);
-    this.name = "ServiceError";
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
-
-export function toServiceError(error: unknown): ServiceError {
-  if (error instanceof ServiceError) {
-    return error;
-  }
-  if (error instanceof DomainError) {
-    return new ServiceError(
-      error.code === "POLICY_VIOLATION" ? 422 : 400,
-      error.code,
-      error.message,
-      error.field ? { field: error.field } : undefined,
-    );
-  }
-  throw error;
-}
+export { ServiceError, toServiceError };
 
 interface RawSpaceNodeRow {
   id: string;
