@@ -54,3 +54,41 @@ export const ACTIVE_RESERVATION_STATUSES = [
   "CHECKED_IN",
   "TEMP_LEAVE",
 ] as const satisfies readonly ReservationStatus[];
+
+/** 信用分流水账本标准原因码（CreditLedger.reason） */
+export const CreditLedgerReasonSchema = z.enum([
+  "CANCEL_PENALTY",
+  "NO_SHOW_PENALTY",
+  "TEMP_LEAVE_TIMEOUT_PENALTY",
+  "COMPLETED_REWARD",
+  "COOLDOWN_RECOVERY",
+]);
+export type CreditLedgerReason = z.infer<typeof CreditLedgerReasonSchema>;
+
+/** 取消扣分阶梯档位 */
+export const CancelPenaltyTierSchema = z.enum([
+  "EXEMPT",
+  "OVER_24H",
+  "BETWEEN_2H_AND_24H",
+  "UNDER_2H",
+]);
+export type CancelPenaltyTier = z.infer<typeof CancelPenaltyTierSchema>;
+
+/** 履约回血跳过原因（delta === 0 时的审计说明） */
+export const RewardSkipReasonSchema = z.enum([
+  "ZERO_POLICY_REWARD",
+  "UNDER_MIN_FULFILL_DURATION",
+  "DAILY_CAP_REACHED",
+  "MAX_SCORE_REACHED",
+]);
+export type RewardSkipReason = z.infer<typeof RewardSkipReasonSchema>;
+
+/** 信用分流水账本 DTO（供 M4-2 /api/credit-ledger 与账本页复用） */
+export interface CreditLedgerItemDto {
+  id: string;
+  reservationId: string | null;
+  delta: number;
+  balanceAfter: number;
+  reason: CreditLedgerReason;
+  createdAt: string;
+}

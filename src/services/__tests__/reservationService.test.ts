@@ -18,6 +18,10 @@ const mockTx = vi.hoisted(() => ({
   },
   creditLedger: {
     create: vi.fn(),
+    aggregate: vi.fn(),
+  },
+  waitlistEntry: {
+    updateMany: vi.fn(),
   },
   resource: {
     findUnique: vi.fn(),
@@ -439,6 +443,77 @@ describe("ReservationService & CheckinCode 单测", () => {
           now,
         }),
       ).rejects.toMatchObject({ status: 422, code: "RESOURCE_UNAVAILABLE" });
+    });
+
+    it("AC-PEN-08: 前置懒清扫接入 PenaltyStrategy——逾期 NO_SHOW 扣分跌破 60 自动封禁并清退 WAITING 候补，拦截本次下单", async () => {
+      setupDefaultResourceMocks();
+      const now = shanghaiDateMinuteToUtcDate("2026-12-16", 600); // 10:00
+
+      // 当前 75 分，有 1 笔刚自然完工的 CHECKED_IN (+2 -> 77) 和 1 笔逾期未签到 CONFIRMED (-30 -> 47 < 60 封禁!)
+      mockTx.$queryRaw.mockResolvedValue([
+        { id: "user_demo_a", creditScore: 75, bannedUntil: null },
+      ]);
+      mockTx.creditLedger.aggregate.mockResolvedValue({ _sum: { delta: 0 } });
+      mockTx.reservation.findMany
+        .mockResolvedValueOnce([]) // expiredHoldings
+        .mockResolvedValueOnce([
+          {
+            id: "res_done_1",
+            checkedInAt: shanghaiDateMinuteToUtcDate("2026-12-16", 480),
+            endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 540),
+            policySnapshot: BADMINTON_POLICY,
+          },
+        ]) // endedCheckIns -> +2 (77)
+        .mockResolvedValueOnce([]) // expiredTempLeaves
+        .mockResolvedValueOnce([
+          {
+            id: "res_noshow_1",
+            policySnapshot: BADMINTON_POLICY,
+          },
+        ]) // overdueConfirmed -> -30 (47 < 60 封禁)
+        .mockResolvedValueOnce([]); // fetchUserVenueQuotaReservations
+      mockTx.reservation.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(
+        createReservation({
+          userId: "user_demo_a",
+          rawBody: {
+            resourceId: "res_bw_1",
+            bookingDate: "2026-12-16",
+            startSlot: 18,
+            endSlot: 18,
+          },
+          now,
+        }),
+      ).rejects.toMatchObject({ status: 403, code: "USER_BANNED" });
+
+      // 校验先回血 +2（77），后爽约扣 -30（47）并清退 WAITING 候补单
+      expect(mockTx.creditLedger.create).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          data: expect.objectContaining({
+            reservationId: "res_done_1",
+            delta: 2,
+            balanceAfter: 77,
+            reason: "COMPLETED_REWARD",
+          }),
+        }),
+      );
+      expect(mockTx.creditLedger.create).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          data: expect.objectContaining({
+            reservationId: "res_noshow_1",
+            delta: -30,
+            balanceAfter: 47,
+            reason: "NO_SHOW_PENALTY",
+          }),
+        }),
+      );
+      expect(mockTx.waitlistEntry.updateMany).toHaveBeenCalledWith({
+        where: { userId: "user_demo_a", status: "WAITING" },
+        data: { status: "CANCELLED" },
+      });
     });
   });
 });

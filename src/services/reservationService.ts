@@ -1,4 +1,8 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import {
+  evaluateCompletedReward,
+  evaluateNoShowPenalty,
+} from "@/domain/penalty/penaltyStrategy";
 import { resolveEffectivePolicy, resolveNodeAvailability } from "@/domain/policy/policyResolver";
 import {
   calculateSlotCost,
@@ -38,6 +42,12 @@ import {
 } from "@/lib/contracts";
 import { prisma } from "@/lib/prisma";
 import { generateCheckinCode } from "./checkinCode";
+import {
+  applyCooldownRecoveryInTx,
+  applyPenaltyInTx,
+  applyRewardInTx,
+  queryTodayRewardedInTx,
+} from "./creditMutation";
 import { ServiceError, toServiceError } from "./errors";
 
 export const RESERVATION_TX_OPTIONS = {
@@ -220,49 +230,87 @@ async function resolveResourceContext(
  * 事务内前置单用户懒清扫（在 User FOR UPDATE 行锁后立即执行）：
  * 1. 冷却期满解封恢复 60 分；
  * 2. 释放超时 HOLDING；
- * 3. 自然完工到期 CHECKED_IN；
- * 4. 结算到期 TEMP_LEAVE（触达 endAt 转 COMPLETED，中途超时转 NO_SHOW 并释座）；
- * 5. 结算逾期未签到 CONFIRMED（转 NO_SHOW 并释座）。
+ * 3. 自然完工到期 CHECKED_IN（达标限额回血）；
+ * 4. 结算到期 TEMP_LEAVE（触达 endAt 转 COMPLETED 并达标回血；中途超时转 NO_SHOW 扣分封禁并释座）；
+ * 5. 结算逾期未签到 CONFIRMED（转 NO_SHOW、按 policySnapshot 扣分封禁清退 WAITING 候补并释座）。
  */
 export async function sweepUserExpiredStateInTx(
   tx: Prisma.TransactionClient,
   lockedUser: LockedUserRow,
   now: Date,
 ): Promise<QuotaUserSnapshot> {
-  let creditScore = lockedUser.creditScore;
-  let bannedUntil = lockedUser.bannedUntil;
+  const recovered = await applyCooldownRecoveryInTx(tx, lockedUser, now);
+  let creditScore = recovered.creditScore;
+  let bannedUntil = recovered.bannedUntil;
+  let cachedTodayRewarded: number | null = null;
 
-  // 1. 冷却期满自动解封并保底恢复至 60 分
-  if (bannedUntil !== null && bannedUntil.getTime() <= now.getTime()) {
-    const recoveredScore = Math.max(creditScore, GLOBAL_CREDIT_BASELINE.cooldownRecoveryScore);
-    const delta = recoveredScore - creditScore;
-
-    await tx.user.update({
-      where: { id: lockedUser.id },
-      data: {
-        bannedUntil: null,
-        creditScore: recoveredScore,
-      },
-    });
-
-    if (delta > 0) {
-      await tx.creditLedger.create({
-        data: {
-          userId: lockedUser.id,
-          reservationId: null,
-          delta,
-          balanceAfter: recoveredScore,
-          reason: "COOLDOWN_RECOVERY",
-          createdAt: now,
-        },
-      });
+  const getTodayRewarded = async (): Promise<number> => {
+    if (cachedTodayRewarded === null) {
+      cachedTodayRewarded = await queryTodayRewardedInTx(tx, lockedUser.id, now);
     }
+    return cachedTodayRewarded;
+  };
 
-    creditScore = recoveredScore;
-    bannedUntil = null;
-  }
+  const settleCompletedReward = async (
+    reservationId: string,
+    checkedInAt: Date | null,
+    completedAt: Date,
+    rawPolicySnapshot: Prisma.JsonValue,
+  ): Promise<void> => {
+    if (checkedInAt === null) {
+      return;
+    }
+    const parsedPolicy = VenuePolicySchema.safeParse(rawPolicySnapshot);
+    if (!parsedPolicy.success) {
+      return;
+    }
+    const todayRewarded = await getTodayRewarded();
+    const rewardEval = evaluateCompletedReward({
+      checkedInAt,
+      completedAt,
+      currentScore: creditScore,
+      todayRewarded,
+      policy: parsedPolicy.data,
+    });
+    if (rewardEval.shouldWriteLedger) {
+      await applyRewardInTx(tx, {
+        userId: lockedUser.id,
+        reservationId,
+        evaluation: rewardEval,
+        now,
+      });
+      creditScore = rewardEval.nextScore;
+      cachedTodayRewarded = todayRewarded + rewardEval.delta;
+    }
+  };
 
-  // 2. 清理过期 HOLDING
+  const settleNoShowPenalty = async (
+    reservationId: string,
+    noShowType: "CHECKIN_TIMEOUT" | "TEMP_LEAVE_TIMEOUT",
+    rawPolicySnapshot: Prisma.JsonValue,
+  ): Promise<void> => {
+    const parsedPolicy = VenuePolicySchema.safeParse(rawPolicySnapshot);
+    if (!parsedPolicy.success) {
+      return;
+    }
+    const penaltyEval = evaluateNoShowPenalty({
+      noShowType,
+      currentScore: creditScore,
+      existingBannedUntil: bannedUntil,
+      policy: parsedPolicy.data,
+      now,
+    });
+    await applyPenaltyInTx(tx, {
+      userId: lockedUser.id,
+      reservationId,
+      evaluation: penaltyEval,
+      now,
+    });
+    creditScore = penaltyEval.nextScore;
+    bannedUntil = penaltyEval.nextBannedUntil;
+  };
+
+  // 2. 清理过期 HOLDING（免扣分）
   const expiredHoldings = await tx.reservation.findMany({
     where: {
       userId: lockedUser.id,
@@ -281,17 +329,17 @@ export async function sweepUserExpiredStateInTx(
     }
   }
 
-  // 3. 自然完工已到 endAt 的 CHECKED_IN
+  // 3. 自然完工已到 endAt 的 CHECKED_IN（CAS 成功才发放达标回血）
   const endedCheckIns = await tx.reservation.findMany({
     where: {
       userId: lockedUser.id,
       status: "CHECKED_IN",
       endAt: { lte: now },
     },
-    select: { id: true, endAt: true },
+    select: { id: true, checkedInAt: true, endAt: true, policySnapshot: true },
   });
   for (const item of endedCheckIns) {
-    await tx.reservation.updateMany({
+    const updated = await tx.reservation.updateMany({
       where: { id: item.id, status: "CHECKED_IN" },
       data: {
         status: "COMPLETED",
@@ -299,16 +347,25 @@ export async function sweepUserExpiredStateInTx(
         updatedAt: now,
       },
     });
+    if (updated.count > 0) {
+      await settleCompletedReward(item.id, item.checkedInAt, item.endAt, item.policySnapshot);
+    }
   }
 
-  // 4. 结算到期 TEMP_LEAVE（触达 endAt 转 COMPLETED 免扣分，中途超时转 NO_SHOW 释座）
+  // 4. 结算到期 TEMP_LEAVE（触达 endAt 转 COMPLETED 免扣分并回血；中途超时转 NO_SHOW 扣分并释座）
   const expiredTempLeaves = await tx.reservation.findMany({
     where: {
       userId: lockedUser.id,
       status: "TEMP_LEAVE",
       tempLeaveUntil: { lte: now },
     },
-    select: { id: true, endAt: true, tempLeaveUntil: true },
+    select: {
+      id: true,
+      checkedInAt: true,
+      endAt: true,
+      tempLeaveUntil: true,
+      policySnapshot: true,
+    },
   });
   for (const item of expiredTempLeaves) {
     const decision = evaluateTempLeaveTimeout({
@@ -326,19 +383,29 @@ export async function sweepUserExpiredStateInTx(
         updatedAt: now,
       },
     });
-    if (updated.count > 0 && decision.nextStatus === "NO_SHOW") {
-      await tx.slotOccupancy.deleteMany({ where: { reservationId: item.id } });
+    if (updated.count > 0) {
+      if (decision.nextStatus === "NO_SHOW") {
+        await tx.slotOccupancy.deleteMany({ where: { reservationId: item.id } });
+        await settleNoShowPenalty(item.id, "TEMP_LEAVE_TIMEOUT", item.policySnapshot);
+      } else if (decision.completedAt) {
+        await settleCompletedReward(
+          item.id,
+          item.checkedInAt,
+          decision.completedAt,
+          item.policySnapshot,
+        );
+      }
     }
   }
 
-  // 5. 结算逾期未签到 CONFIRMED（转 NO_SHOW 并释座）
+  // 5. 结算逾期未签到 CONFIRMED（转 NO_SHOW、扣分封禁清退候补并释座）
   const overdueConfirmed = await tx.reservation.findMany({
     where: {
       userId: lockedUser.id,
       status: "CONFIRMED",
       checkinDeadlineAt: { lt: now },
     },
-    select: { id: true },
+    select: { id: true, policySnapshot: true },
   });
   for (const item of overdueConfirmed) {
     const updated = await tx.reservation.updateMany({
@@ -350,6 +417,7 @@ export async function sweepUserExpiredStateInTx(
     });
     if (updated.count > 0) {
       await tx.slotOccupancy.deleteMany({ where: { reservationId: item.id } });
+      await settleNoShowPenalty(item.id, "CHECKIN_TIMEOUT", item.policySnapshot);
     }
   }
 
