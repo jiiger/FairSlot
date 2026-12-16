@@ -189,6 +189,8 @@ export interface ReservationListItemDto extends ReservationDto {
   allowTempLeave: boolean;
   tempLeaveMaxMinutes: number;
   tempLeaveUntil: string | null;
+  holdExpiresAt: string | null;
+  waitlistEntryId: string | null;
   checkedInAt: string | null;
   completedAt: string | null;
   cancelledAt: string | null;

@@ -2,5 +2,8 @@ export * from "./checkinCode";
 export * from "./checkInService";
 export * from "./creditMutation";
 export * from "./errors";
+export * from "./reservationHelpers";
 export * from "./reservationService";
+export * from "./sweepService";
 export * from "./venueTreeService";
+export * from "./waitlistService";

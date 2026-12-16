@@ -18,12 +18,10 @@ import {
   GLOBAL_CREDIT_BASELINE,
   VenuePolicySchema,
   type CancelMutationData,
-  type CancelPreviewDto,
   type CheckInMutationData,
   type CheckoutMutationData,
   type CreditLedgerEntryDto,
   type CreditLedgerResponseData,
-  type ReservationListItemDto,
   type ReservationsListData,
   type ReservationStatus,
   type RewardSkipReason,
@@ -39,174 +37,20 @@ import {
 import { ServiceError, toServiceError } from "./errors";
 import {
   formatMinuteLabel,
+  parsePolicySnapshot,
   projectReadTimeStatus,
+  RESERVATION_DETAIL_SELECT,
   RESERVATION_TX_OPTIONS,
   sweepUserExpiredStateInTx,
-} from "./reservationService";
+  toReservationListItemDto,
+  type LockedUserRow,
+  type ReservationDetailRow,
+} from "./reservationHelpers";
+import { sweepVenueExpiredState } from "./sweepService";
+import { dispatchSlotReleasedInTx } from "./waitlistService";
 
 type TxOutcome<T> = { ok: true; data: T } | { ok: false; error: ServiceError };
 const ACTIVE_STATUS_SET = new Set<ReservationStatus>(ACTIVE_RESERVATION_STATUSES);
-
-interface LockedUserRow {
-  id: string;
-  creditScore: number;
-  bannedUntil: Date | null;
-}
-
-const RESERVATION_DETAIL_SELECT = {
-  id: true,
-  userId: true,
-  venueId: true,
-  resourceId: true,
-  bookingDate: true,
-  startSlot: true,
-  endSlot: true,
-  startAt: true,
-  endAt: true,
-  checkinDeadlineAt: true,
-  quotaCost: true,
-  tempLeaveCount: true,
-  status: true,
-  checkinCode: true,
-  cancelReason: true,
-  policySnapshot: true,
-  holdExpiresAt: true,
-  tempLeaveUntil: true,
-  checkedInAt: true,
-  completedAt: true,
-  cancelledAt: true,
-  createdAt: true,
-  user: {
-    select: {
-      name: true,
-      email: true,
-    },
-  },
-  venue: {
-    select: {
-      slug: true,
-      name: true,
-    },
-  },
-  resource: {
-    select: {
-      code: true,
-      name: true,
-    },
-  },
-} as const;
-
-type ReservationDetailRow = {
-  id: string;
-  userId: string;
-  venueId: string;
-  resourceId: string;
-  bookingDate: string;
-  startSlot: number;
-  endSlot: number;
-  startAt: Date;
-  endAt: Date;
-  checkinDeadlineAt: Date;
-  quotaCost: number;
-  tempLeaveCount: number;
-  status: ReservationStatus;
-  checkinCode: string;
-  cancelReason: string | null;
-  policySnapshot: Prisma.JsonValue;
-  holdExpiresAt: Date | null;
-  tempLeaveUntil: Date | null;
-  checkedInAt: Date | null;
-  completedAt: Date | null;
-  cancelledAt: Date | null;
-  createdAt: Date;
-  user: {
-    name: string;
-    email: string;
-  };
-  venue: {
-    slug: string;
-    name: string;
-  };
-  resource: {
-    code: string;
-    name: string;
-  };
-};
-
-function parsePolicySnapshot(raw: Prisma.JsonValue): VenuePolicy {
-  const parsed = VenuePolicySchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new ServiceError(500, "INTERNAL_ERROR", "订单策略快照损坏，无法解析");
-  }
-  return parsed.data;
-}
-
-function toReservationListItemDto(
-  row: ReservationDetailRow,
-  ownerCredit: QuotaUserSnapshot | null,
-  now: Date,
-): ReservationListItemDto {
-  const policy = parsePolicySnapshot(row.policySnapshot);
-  const slotDuration = policy.slotDurationMinutes;
-
-  let cancelPreview: CancelPreviewDto | null = null;
-  if (ownerCredit && (row.status === "HOLDING" || row.status === "CONFIRMED")) {
-    const evaluated = evaluateCancelPenalty({
-      reservationStatus: row.status,
-      cancelSource: "USER",
-      startAt: row.startAt,
-      now,
-      currentScore: ownerCredit.creditScore,
-      existingBannedUntil: ownerCredit.bannedUntil,
-      policy,
-    });
-    cancelPreview = {
-      tier: evaluated.tier,
-      penalty: evaluated.penalty,
-      nextScore: evaluated.nextScore,
-      willTriggerBan: evaluated.isBanTriggeredOrExtended,
-    };
-  }
-
-  return {
-    id: row.id,
-    userId: row.userId,
-    userName: row.user.name,
-    userEmail: row.user.email,
-    venueId: row.venueId,
-    venueSlug: row.venue.slug,
-    venueName: row.venue.name,
-    resourceId: row.resourceId,
-    resourceCode: row.resource.code,
-    resourceName: row.resource.name,
-    bookingDate: row.bookingDate,
-    startSlot: row.startSlot,
-    endSlot: row.endSlot,
-    startLabel: formatMinuteLabel(row.startSlot * slotDuration),
-    endLabel: formatMinuteLabel((row.endSlot + 1) * slotDuration),
-    startAt: row.startAt.toISOString(),
-    endAt: row.endAt.toISOString(),
-    checkinDeadlineAt: row.checkinDeadlineAt.toISOString(),
-    quotaCost: row.quotaCost,
-    quotaMode: policy.quota.mode,
-    status: row.status,
-    checkinCode: row.checkinCode,
-    isPickup: row.createdAt.getTime() >= row.startAt.getTime(),
-    tempLeaveCount: row.tempLeaveCount,
-    maxTempLeaveCount: policy.fulfillment.maxTempLeaveCount,
-    allowTempLeave: policy.fulfillment.allowTempLeave,
-    tempLeaveMaxMinutes: policy.fulfillment.tempLeaveMaxMinutes,
-    tempLeaveUntil: row.tempLeaveUntil ? row.tempLeaveUntil.toISOString() : null,
-    checkedInAt: row.checkedInAt ? row.checkedInAt.toISOString() : null,
-    completedAt: row.completedAt ? row.completedAt.toISOString() : null,
-    cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
-    cancelReason: row.cancelReason,
-    minRewardFulfillMinutes: policy.fulfillment.minRewardFulfillMinutes,
-    completedReward: policy.credit.completedReward,
-    cancelPreview,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
 
 async function lockAndSweepUserInTx(
   tx: Prisma.TransactionClient,
@@ -223,7 +67,11 @@ async function lockAndSweepUserInTx(
   if (!lockedUser) {
     throw new ServiceError(404, "NOT_FOUND", "预约归属用户不存在");
   }
-  return sweepUserExpiredStateInTx(tx, lockedUser, now);
+  return sweepUserExpiredStateInTx(tx, lockedUser, now, {
+    onSlotReleased: async (event) => {
+      await dispatchSlotReleasedInTx(tx, event);
+    },
+  });
 }
 
 /**
@@ -277,15 +125,22 @@ export async function listVenueActiveReservations(input: {
       throw new ServiceError(404, "NOT_FOUND", `场馆不存在: ${input.venueId}`);
     }
 
-    const rows = (await prisma.reservation.findMany({
-      where: {
-        venueId: input.venueId,
-        status: { in: [...ACTIVE_RESERVATION_STATUSES] },
-      },
-      orderBy: [{ startAt: "asc" }, { createdAt: "asc" }],
-      take: 100,
-      select: RESERVATION_DETAIL_SELECT,
-    })) as unknown as ReservationDetailRow[];
+    const queryVenueRows = () =>
+      prisma.reservation.findMany({
+        where: {
+          venueId: input.venueId,
+          status: { in: [...ACTIVE_RESERVATION_STATUSES] },
+        },
+        orderBy: [{ startAt: "asc" }, { createdAt: "asc" }],
+        take: 100,
+        select: RESERVATION_DETAIL_SELECT,
+      }) as unknown as Promise<ReservationDetailRow[]>;
+
+    let rows = await queryVenueRows();
+    if (rows.some((row) => !ACTIVE_STATUS_SET.has(projectReadTimeStatus(row, input.now)))) {
+      await sweepVenueExpiredState({ venueId: input.venueId, now: input.now });
+      rows = await queryVenueRows();
+    }
 
     const activeRows = rows.filter((row) =>
       ACTIVE_STATUS_SET.has(projectReadTimeStatus(row, input.now)),
@@ -782,7 +637,7 @@ export async function earlyCheckoutReservation(input: {
           };
         }
 
-        // 仅释放未开始槽位（保留原 quotaCost 不退还以防长锁短用）
+        // 仅释放未开始槽位（保留原 quotaCost 不退还以防长锁短用），并在同事务 SAVEPOINT 内唤醒候补递补
         if (checkoutEval.releasedSlots.length > 0) {
           await tx.slotOccupancy.deleteMany({
             where: {
@@ -790,7 +645,15 @@ export async function earlyCheckoutReservation(input: {
               slotIndex: { in: checkoutEval.releasedSlots },
             },
           });
-          // [Day 5 Waitlist EventBus seam]: 同事务 SAVEPOINT 唤醒 WaitlistService 跨空槽交接
+          await dispatchSlotReleasedInTx(tx, {
+            type: "SLOT_RELEASED",
+            venueId: fresh.venueId,
+            resourceId: fresh.resourceId,
+            bookingDate: fresh.bookingDate,
+            releasedStartSlot: checkoutEval.releasedSlots[0],
+            releasedEndSlot: checkoutEval.releasedSlots[checkoutEval.releasedSlots.length - 1],
+            occurredAt: input.now,
+          });
         }
 
         let rewardDelta = 0;
@@ -944,7 +807,12 @@ export async function cancelReservation(input: {
         await tx.slotOccupancy.deleteMany({
           where: { reservationId: fresh.id },
         });
-        // [Day 5 Waitlist EventBus seam]: 同事务 SAVEPOINT 唤醒 WaitlistService 跨空槽交接
+        if (fresh.waitlistEntryId) {
+          await tx.waitlistEntry.updateMany({
+            where: { id: fresh.waitlistEntryId, status: "OFFERED" },
+            data: { status: "CANCELLED" },
+          });
+        }
 
         await applyPenaltyInTx(tx, {
           userId: fresh.userId,
@@ -952,6 +820,19 @@ export async function cancelReservation(input: {
           evaluation: penaltyEval,
           now: input.now,
         });
+
+        // 普通用户取消（含放弃 HOLDING 预锁）在同事务 SAVEPOINT 唤醒候补递补；管理员故障维护清退不触发递补
+        if (!isAdminMaintenance) {
+          await dispatchSlotReleasedInTx(tx, {
+            type: "SLOT_RELEASED",
+            venueId: fresh.venueId,
+            resourceId: fresh.resourceId,
+            bookingDate: fresh.bookingDate,
+            releasedStartSlot: fresh.startSlot,
+            releasedEndSlot: fresh.endSlot,
+            occurredAt: input.now,
+          });
+        }
 
         return {
           ok: true,

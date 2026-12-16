@@ -5,3 +5,4 @@ export * from "./credit";
 export * from "./policy";
 export * from "./reservation";
 export * from "./venue";
+export * from "./waitlist";

@@ -11,6 +11,7 @@ import {
   Coffee,
   Copy,
   History,
+  Hourglass,
   Loader2,
   LogIn,
   LogOut,
@@ -37,6 +38,7 @@ import {
   useSelfCheckIn,
   useTempLeave,
 } from "@/hooks/useFulfillment";
+import { useCancelWaitlist, useConfirmHolding, useMyWaitlists } from "@/hooks/useWaitlist";
 import type {
   CancelPenaltyTier,
   CreditLedgerReason,
@@ -44,6 +46,8 @@ import type {
   ReservationStatus,
   RewardSkipReason,
   SafeUserDto,
+  WaitlistEntryDto,
+  WaitlistStatus,
 } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
@@ -91,6 +95,17 @@ const REWARD_SKIP_LABELS: Record<RewardSkipReason, string> = {
   MAX_SCORE_REACHED: "当前信用分已达满分 100 分",
 };
 
+const WAITLIST_STATUS_BADGE: Record<
+  WaitlistStatus,
+  { label: string; variant: "default" | "secondary" | "success" | "warning" | "danger" | "outline" }
+> = {
+  WAITING: { label: "排队候补中", variant: "default" },
+  OFFERED: { label: "已获 10 分钟预锁", variant: "warning" },
+  FULFILLED: { label: "已转正式预约", variant: "success" },
+  EXPIRED: { label: "候补已过期", variant: "outline" },
+  CANCELLED: { label: "已取消排队", variant: "outline" },
+};
+
 const ACTIVE_SET = new Set<ReservationStatus>(["HOLDING", "CONFIRMED", "CHECKED_IN", "TEMP_LEAVE"]);
 
 export default function ReservationsPage() {
@@ -136,7 +151,7 @@ export default function ReservationsPage() {
 }
 
 function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
-  const [tab, setTab] = useState<"active" | "all">("active");
+  const [tab, setTab] = useState<"active" | "waitlists" | "all">("active");
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [confirmCheckoutId, setConfirmCheckoutId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -151,6 +166,11 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
     refetch: refetchReservations,
   } = useMyReservations(user?.id ?? null);
   const {
+    data: waitlistData,
+    isLoading: wlLoading,
+    refetch: refetchWaitlists,
+  } = useMyWaitlists(user?.id ?? null);
+  const {
     data: ledgerData,
     isLoading: ledgerLoading,
     refetch: refetchLedger,
@@ -161,13 +181,17 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
   const resumeTempLeave = useResumeTempLeave();
   const earlyCheckout = useEarlyCheckout();
   const cancelRes = useCancelReservation();
+  const confirmHolding = useConfirmHolding();
+  const cancelWaitlist = useCancelWaitlist();
 
   const isMutating =
     selfCheckIn.isPending ||
     tempLeave.isPending ||
     resumeTempLeave.isPending ||
     earlyCheckout.isPending ||
-    cancelRes.isPending;
+    cancelRes.isPending ||
+    confirmHolding.isPending ||
+    cancelWaitlist.isPending;
 
   const handleCopyCode = async (id: string, code: string) => {
     try {
@@ -277,9 +301,45 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
     }
   };
 
+  const handleConfirmHolding = async (item: ReservationListItemDto) => {
+    setFeedback(null);
+    try {
+      const res = await confirmHolding.mutateAsync(item.id);
+      setFeedback({
+        type: "success",
+        text: `候补预锁已确认转为正式预约！核销码 ${res.reservation.checkinCode}，最新签到截止时间 ${formatShanghaiDateTime(res.reservation.checkinDeadlineAt)}。`,
+      });
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        text: error instanceof Error ? error.message : "确认候补预锁失败",
+      });
+    }
+  };
+
+  const handleCancelWaitlist = async (entry: WaitlistEntryDto) => {
+    setFeedback(null);
+    try {
+      await cancelWaitlist.mutateAsync(entry.id);
+      setFeedback({
+        type: "success",
+        text: `已退出 ${entry.resourceName}（${entry.bookingDate} ${entry.startLabel}–${entry.endLabel}）的候补队列。`,
+      });
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        text: error instanceof Error ? error.message : "取消候补排队失败",
+      });
+    }
+  };
+
   const allReservations = reservationsData?.reservations ?? [];
   const activeReservations = allReservations.filter((r) => ACTIVE_SET.has(r.status));
   const visibleReservations = tab === "active" ? activeReservations : allReservations;
+  const waitlistItems = waitlistData?.items ?? [];
+  const activeWaitlistCount = waitlistItems.filter(
+    (w) => w.status === "WAITING" || w.status === "OFFERED",
+  ).length;
   const liveScore = ledgerData?.user.creditScore ?? user?.creditScore ?? 100;
   const isBanned = ledgerData?.user.isBanned ?? false;
   const todayRewarded = ledgerData?.todayRewarded ?? 0;
@@ -319,6 +379,7 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
               size="sm"
               onClick={() => {
                 void refetchReservations();
+                void refetchWaitlists();
                 void refetchLedger();
               }}
               disabled={resFetching}
@@ -377,13 +438,21 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
                   <TicketCheck className="h-4 w-4 text-blue-600" />
                   预约订单管理
                 </CardTitle>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     size="sm"
                     variant={tab === "active" ? "primary" : "outline"}
                     onClick={() => setTab("active")}
                   >
                     待核销与进行中 ({activeReservations.length})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={tab === "waitlists" ? "primary" : "outline"}
+                    onClick={() => setTab("waitlists")}
+                  >
+                    <Hourglass className="h-3.5 w-3.5" />
+                    我的候补队列 ({activeWaitlistCount})
                   </Button>
                   <Button
                     size="sm"
@@ -395,12 +464,93 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
                 </div>
               </div>
               <CardDescription>
-                核销签到后支持按区域策略申请限次暂离或主动提前签退释放未开始槽位；取消预约前会精确试算当前扣分梯度。
+                支持候补 10 分钟预锁一键确认转正、核销签到后限次暂离/主动提前签退释放未开始槽位；取消预约前会精确试算当前扣分梯度。
               </CardDescription>
             </CardHeader>
 
             <CardContent className="space-y-3">
-              {resLoading ? (
+              {tab === "waitlists" ? (
+                wlLoading ? (
+                  <div className="space-y-3">
+                    {Array.from({ length: 3 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="h-24 animate-pulse rounded-xl border border-slate-200 bg-slate-100"
+                      />
+                    ))}
+                  </div>
+                ) : waitlistItems.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-6 py-10 text-center text-xs text-slate-500">
+                    暂无候补排队记录。在选座网格中点击他人已占用的「点选候补」时段即可排队。
+                  </div>
+                ) : (
+                  waitlistItems.map((entry) => {
+                    const wlBadge = WAITLIST_STATUS_BADGE[entry.status];
+                    return (
+                      <div
+                        key={entry.id}
+                        className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant={wlBadge.variant}>{wlBadge.label}</Badge>
+                              {entry.status === "WAITING" && entry.queuePosition !== null && (
+                                <Badge variant="outline">当前排第 {entry.queuePosition} 位</Badge>
+                              )}
+                              <span className="text-sm font-semibold text-slate-900">
+                                {entry.venueName} · {entry.resourceName}
+                              </span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+                                {entry.resourceCode}
+                              </span>
+                            </div>
+                            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+                              <span className="inline-flex items-center gap-1 font-mono font-medium text-slate-900">
+                                <Clock3 className="h-3.5 w-3.5 text-slate-400" />
+                                {entry.bookingDate} {entry.startLabel}–{entry.endLabel}
+                              </span>
+                              <span>·</span>
+                              <span>候补截止 {formatShanghaiDateTime(entry.expiresAt)}</span>
+                            </p>
+                            {entry.offeredReservation && (
+                              <p className="text-xs text-amber-800">
+                                关联预锁单：{entry.offeredReservation.status}
+                                {entry.offeredReservation.holdExpiresAt
+                                  ? ` · 预锁截止 ${formatShanghaiDateTime(entry.offeredReservation.holdExpiresAt)}`
+                                  : ""}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {entry.status === "OFFERED" && (
+                              <Button
+                                size="sm"
+                                onClick={() => setTab("active")}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                前往确认预锁
+                              </Button>
+                            )}
+                            {entry.status === "WAITING" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={isMutating}
+                                onClick={() => void handleCancelWaitlist(entry)}
+                              >
+                                <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                                取消排队
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : resLoading ? (
                 <div className="space-y-3">
                   {Array.from({ length: 3 }).map((_, i) => (
                     <div
@@ -484,6 +634,36 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
                           </div>
                         )}
                       </div>
+
+                      {/* 候补 10 分钟 HOLDING 预锁确认横幅 */}
+                      {item.status === "HOLDING" && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Hourglass className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              候补递补已为您预锁 10 分钟，请在{" "}
+                              <strong className="font-mono">
+                                {item.holdExpiresAt
+                                  ? formatShanghaiDateTime(item.holdExpiresAt)
+                                  : "截止时间"}
+                              </strong>{" "}
+                              前确认转正（确认后动态刷新签到截止线；超时免扣分释放并顺延下一位）
+                            </span>
+                          </span>
+                          <Button
+                            size="sm"
+                            disabled={isMutating}
+                            onClick={() => void handleConfirmHolding(item)}
+                          >
+                            {confirmHolding.isPending ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            )}
+                            确认候补预锁
+                          </Button>
+                        </div>
+                      )}
 
                       {/* 暂离倒计时提示 */}
                       {item.status === "TEMP_LEAVE" && item.tempLeaveUntil && (

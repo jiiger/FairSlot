@@ -10,6 +10,7 @@ import {
   Clock3,
   Copy,
   Flame,
+  Hourglass,
   Info,
   Loader2,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   TicketCheck,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import {
   addShanghaiDays,
   formatShanghaiDate,
@@ -32,11 +34,13 @@ import {
   useCreateReservation,
   useResourceDayGrid,
 } from "@/hooks/useReservationGrid";
+import { useJoinWaitlist } from "@/hooks/useWaitlist";
 import type {
   ReservationDto,
   ResourceItemDto,
   ResourceSlotItemDto,
   SafeUserDto,
+  WaitlistEntryDto,
 } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 
@@ -58,8 +62,16 @@ function formatShanghaiDateTime(iso: string): string {
   return `${dateStr} ${hh}:${mm}`;
 }
 
-function isSelectableSlot(slot: ResourceSlotItemDto): boolean {
+function isBookableSlot(slot: ResourceSlotItemDto): boolean {
   return slot.status === "AVAILABLE" || slot.status === "PICKUP";
+}
+
+function isWaitlistableOccupiedSlot(slot: ResourceSlotItemDto): boolean {
+  return slot.status === "OCCUPIED" && !slot.occupiedBySelf && slot.canWaitlist;
+}
+
+function isInteractiveSlot(slot: ResourceSlotItemDto): boolean {
+  return isBookableSlot(slot) || isWaitlistableOccupiedSlot(slot);
 }
 
 function buildDateTabs(today: string, maxAdvanceDays: number): string[] {
@@ -73,7 +85,10 @@ function buildDateTabs(today: string, maxAdvanceDays: number): string[] {
 interface ConflictFeedback {
   message: string;
   canWaitlist: boolean;
+  resourceId: string;
   bookingDate: string;
+  startSlot: number;
+  endSlot: number;
   startLabel: string;
   endLabel: string;
 }
@@ -88,6 +103,7 @@ export function SlotGridMatrix({
   const [selectionRange, setSelectionRange] = useState<[number, number] | null>(null);
   const [selectionHint, setSelectionHint] = useState<string | null>(null);
   const [createdReservation, setCreatedReservation] = useState<ReservationDto | null>(null);
+  const [joinedWaitlist, setJoinedWaitlist] = useState<WaitlistEntryDto | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [conflictFeedback, setConflictFeedback] = useState<ConflictFeedback | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -101,6 +117,7 @@ export function SlotGridMatrix({
   } = useResourceDayGrid(resourceId, selectedDate, user?.id ?? null);
 
   const createMutation = useCreateReservation();
+  const joinWaitlistMutation = useJoinWaitlist();
 
   const slots = gridData?.slots ?? [];
   const slotByIndex = new Map(slots.map((s) => [s.slotIndex, s]));
@@ -108,14 +125,14 @@ export function SlotGridMatrix({
     ? buildDateTabs(gridData.today, gridData.effectivePolicy.maxAdvanceDays)
     : [];
 
-  // 当前有效连续选中槽位列表
+  // 当前有效连续选中槽位列表（全空闲/捡漏 -> 预约模式；含他人已占用可候补槽 -> 候补模式，支持跨相邻空槽连选）
   const selectedSlots: ResourceSlotItemDto[] = [];
   if (selectionRange) {
     const [start, end] = selectionRange;
     let allValid = true;
     for (let idx = start; idx <= end; idx += 1) {
       const slot = slotByIndex.get(idx);
-      if (!slot || !isSelectableSlot(slot)) {
+      if (!slot || !isInteractiveSlot(slot)) {
         allValid = false;
         break;
       }
@@ -126,8 +143,10 @@ export function SlotGridMatrix({
     }
   }
 
+  const isWaitlistMode = selectedSlots.some((s) => s.status === "OCCUPIED");
   const selectedCost = selectedSlots.reduce((sum, s) => sum + s.cost, 0);
-  const hasPickupInSelection = selectedSlots.length > 0 && selectedSlots[0].status === "PICKUP";
+  const hasPickupInSelection =
+    !isWaitlistMode && selectedSlots.length > 0 && selectedSlots[0].status === "PICKUP";
 
   // 检测是否与当前用户同场馆活跃预约重叠
   const hasSameVenueOverlap = (() => {
@@ -143,7 +162,11 @@ export function SlotGridMatrix({
 
   // 前端实时预检阻断提示（后端仍会强校验）
   const precheckBlocker = (() => {
-    if (!gridData || !gridData.quotaSummary || selectedSlots.length === 0) return null;
+    if (!gridData || selectedSlots.length === 0) return null;
+    if (isWaitlistMode && !selectedSlots[0].canWaitlist) {
+      return `首槽距开场不足 ${gridData.effectivePolicy.waitlistCutoffMinutes} 分钟，已过候补截止线`;
+    }
+    if (!gridData.quotaSummary) return null;
     const q = gridData.quotaSummary;
     if (q.isBanned) {
       return `当前账号处于封禁冷却期（解封时间：${q.bannedUntil ? formatShanghaiDateTime(q.bannedUntil) : "未知"}）`;
@@ -169,17 +192,21 @@ export function SlotGridMatrix({
     setSelectionRange(null);
     setSelectionHint(null);
     setConflictFeedback(null);
+    setJoinedWaitlist(null);
     setSubmitError(null);
   };
 
   const handleClickSlot = (slot: ResourceSlotItemDto) => {
-    if (!isSelectableSlot(slot)) return;
+    if (!isInteractiveSlot(slot)) return;
     setSelectionHint(null);
     setConflictFeedback(null);
     setSubmitError(null);
 
     if (!selectionRange) {
       setSelectionRange([slot.slotIndex, slot.slotIndex]);
+      if (isWaitlistableOccupiedSlot(slot)) {
+        setSelectionHint("已进入候补框选模式：可继续点击相邻空闲或可候补槽位连选跨空槽候补区间。");
+      }
       return;
     }
 
@@ -194,14 +221,37 @@ export function SlotGridMatrix({
 
     for (let idx = nextStart; idx <= nextEnd; idx += 1) {
       const candidate = slotByIndex.get(idx);
-      if (!candidate || !isSelectableSlot(candidate)) {
+      if (!candidate || !isInteractiveSlot(candidate)) {
         setSelectionRange([slot.slotIndex, slot.slotIndex]);
-        setSelectionHint("仅支持选择连续空闲时段，无法跨越已占用或不可约槽位，已改为选中该单槽。");
+        setSelectionHint("仅支持选择连续时段，无法跨越已结束、停用或本人已约槽位，已改为选中该单槽。");
         return;
       }
     }
 
     setSelectionRange([nextStart, nextEnd]);
+  };
+
+  const handleSubmitJoinWaitlist = async (payload: {
+    resourceId: string;
+    bookingDate: string;
+    startSlot: number;
+    endSlot: number;
+  }) => {
+    if (!user) {
+      onRequireLogin();
+      return;
+    }
+    setSubmitError(null);
+    setJoinedWaitlist(null);
+    try {
+      const res = await joinWaitlistMutation.mutateAsync(payload);
+      setJoinedWaitlist(res.waitlist);
+      setConflictFeedback(null);
+      setSelectionRange(null);
+      setSelectionHint(null);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "加入候补队列失败，请稍后重试");
+    }
   };
 
   const handleSubmitBooking = async () => {
@@ -216,8 +266,19 @@ export function SlotGridMatrix({
     const startLabel = selectedSlots[0].startLabel;
     const endLabel = selectedSlots[selectedSlots.length - 1].endLabel;
 
+    if (isWaitlistMode) {
+      await handleSubmitJoinWaitlist({
+        resourceId: gridData.resource.id,
+        bookingDate: gridData.bookingDate,
+        startSlot,
+        endSlot,
+      });
+      return;
+    }
+
     setSubmitError(null);
     setConflictFeedback(null);
+    setJoinedWaitlist(null);
 
     try {
       const result = await createMutation.mutateAsync({
@@ -236,7 +297,10 @@ export function SlotGridMatrix({
         setConflictFeedback({
           message: error.message,
           canWaitlist: Boolean(details?.canWaitlist),
+          resourceId: gridData.resource.id,
           bookingDate: gridData.bookingDate,
+          startSlot,
+          endSlot,
           startLabel,
           endLabel,
         });
@@ -425,11 +489,54 @@ export function SlotGridMatrix({
           </div>
         )}
 
+        {/* 候补入队成功提示卡片 */}
+        {joinedWaitlist && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 text-amber-950">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Hourglass className="h-4 w-4 text-amber-600" />
+                  <span className="text-sm font-semibold">
+                    已加入候补队列（当前第 {joinedWaitlist.queuePosition ?? 1} 位）
+                  </span>
+                  <Badge variant="warning">10 分钟预锁递补</Badge>
+                </div>
+                <p className="text-xs text-amber-800">
+                  {joinedWaitlist.venueName} · {joinedWaitlist.resourceName} ·{" "}
+                  {joinedWaitlist.bookingDate} {joinedWaitlist.startLabel}–{joinedWaitlist.endLabel}
+                  ；若他人退订、提前签退或逾期爽约释放空槽，系统将在同事务内为您自动创建 10 分钟预锁单。
+                </p>
+                <p className="text-xs text-amber-700">
+                  候补有效截止：
+                  <strong className="font-mono">
+                    {formatShanghaiDateTime(joinedWaitlist.expiresAt)}
+                  </strong>
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Link href="/reservations">
+                  <Button size="sm" variant="outline">
+                    查看候补与预锁
+                  </Button>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setJoinedWaitlist(null)}
+                  className="cursor-pointer rounded p-1 text-amber-700 hover:bg-amber-100"
+                  aria-label="关闭候补提示"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 409 SLOT_CONFLICT 撞单与候补引导卡片 */}
         {conflictFeedback && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
             <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 text-amber-600" />
                   <span className="text-sm font-semibold">
@@ -440,9 +547,33 @@ export function SlotGridMatrix({
                   {conflictFeedback.bookingDate} {conflictFeedback.startLabel}–
                   {conflictFeedback.endLabel} 已更新为最新占用态。
                   {conflictFeedback.canWaitlist
-                    ? "该时段距开场仍满足候补安全窗口，可加入候补队列等待退订自动 10 分钟预锁递补（Day 5 开放一键入队）。"
+                    ? "该时段距开场仍满足候补安全窗口，可立即加入候补队列，等待退订或提前签退后自动 10 分钟预锁递补。"
                     : "该时段已过候补截止线，建议直接改选下方其他空闲或可捡漏时段。"}
                 </p>
+                {conflictFeedback.canWaitlist && (
+                  <div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={joinWaitlistMutation.isPending}
+                      onClick={() =>
+                        void handleSubmitJoinWaitlist({
+                          resourceId: conflictFeedback.resourceId,
+                          bookingDate: conflictFeedback.bookingDate,
+                          startSlot: conflictFeedback.startSlot,
+                          endSlot: conflictFeedback.endSlot,
+                        })
+                      }
+                    >
+                      {joinWaitlistMutation.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Hourglass className="h-3.5 w-3.5" />
+                      )}
+                      一键加入候补队列
+                    </Button>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -502,24 +633,29 @@ export function SlotGridMatrix({
                 已选中
               </span>
               <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs border border-amber-500 bg-amber-500" />
+                候补选中
+              </span>
+              <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-xs border border-indigo-200 bg-indigo-50" />
                 我的预约
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-xs border border-slate-200 bg-slate-100" />
-                已被占用 / 已结束
+                已被占用（点选可候补） / 已结束
               </span>
             </div>
 
             {/* 单日 00:00 槽位网格 */}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
               {slots.map((slot) => {
-                const selectable = isSelectableSlot(slot);
+                const interactive = isInteractiveSlot(slot);
+                const waitlistable = isWaitlistableOccupiedSlot(slot);
                 const isSelected =
                   selectionRange !== null &&
                   slot.slotIndex >= selectionRange[0] &&
                   slot.slotIndex <= selectionRange[1] &&
-                  selectable;
+                  interactive;
                 const isStart = isSelected && selectionRange[0] === slot.slotIndex;
                 const isEnd = isSelected && selectionRange[1] === slot.slotIndex;
 
@@ -527,12 +663,16 @@ export function SlotGridMatrix({
                   <button
                     key={slot.slotIndex}
                     type="button"
-                    disabled={!selectable}
+                    disabled={!interactive}
                     onClick={() => handleClickSlot(slot)}
                     className={cn(
                       "relative flex flex-col justify-between rounded-xl border p-2.5 text-left transition-all",
                       isSelected &&
+                        !isWaitlistMode &&
                         "cursor-pointer border-blue-600 bg-blue-600 text-white shadow-xs ring-2 ring-blue-100",
+                      isSelected &&
+                        isWaitlistMode &&
+                        "cursor-pointer border-amber-500 bg-amber-500 text-white shadow-xs ring-2 ring-amber-100",
                       !isSelected &&
                         slot.status === "AVAILABLE" &&
                         "cursor-pointer border-emerald-200 bg-emerald-50/50 text-slate-900 hover:border-blue-400 hover:bg-blue-50/50",
@@ -544,8 +684,12 @@ export function SlotGridMatrix({
                         slot.occupiedBySelf &&
                         "cursor-not-allowed border-indigo-200 bg-indigo-50/80 text-indigo-900",
                       !isSelected &&
+                        waitlistable &&
+                        "cursor-pointer border-amber-200/80 bg-slate-100/90 text-slate-600 hover:border-amber-400 hover:bg-amber-50/60",
+                      !isSelected &&
                         slot.status === "OCCUPIED" &&
                         !slot.occupiedBySelf &&
+                        !waitlistable &&
                         "cursor-not-allowed border-slate-200 bg-slate-100/90 text-slate-400",
                       !isSelected &&
                         (slot.status === "PAST" || slot.status === "UNAVAILABLE") &&
@@ -558,7 +702,21 @@ export function SlotGridMatrix({
                       </span>
                       {isSelected ? (
                         <span className="rounded bg-white/20 px-1 text-[10px] font-semibold">
-                          {isStart && isEnd ? "已选" : isStart ? "起" : isEnd ? "止" : "连"}
+                          {isWaitlistMode
+                            ? isStart && isEnd
+                              ? "候补"
+                              : isStart
+                                ? "候起"
+                                : isEnd
+                                  ? "候止"
+                                  : "候连"
+                            : isStart && isEnd
+                              ? "已选"
+                              : isStart
+                                ? "起"
+                                : isEnd
+                                  ? "止"
+                                  : "连"}
                         </span>
                       ) : slot.status === "PICKUP" ? (
                         <span className="inline-flex items-center gap-0.5 rounded bg-amber-200/80 px-1 py-0.5 text-[10px] font-semibold text-amber-900">
@@ -579,14 +737,18 @@ export function SlotGridMatrix({
                     <div
                       className={cn(
                         "mt-1.5 flex items-center justify-between text-[11px]",
-                        isSelected ? "text-blue-100" : "text-slate-500",
+                        isSelected
+                          ? isWaitlistMode
+                            ? "text-amber-50"
+                            : "text-blue-100"
+                          : "text-slate-500",
                       )}
                     >
                       <span>
                         #{slot.slotIndex} · {slot.cost} {quotaUnit}
                       </span>
-                      {slot.status === "OCCUPIED" && !slot.occupiedBySelf && slot.canWaitlist && (
-                        <span className="text-[10px] text-amber-600">可候补</span>
+                      {!isSelected && waitlistable && (
+                        <span className="font-medium text-amber-600">点选候补</span>
                       )}
                     </div>
                   </button>
@@ -608,14 +770,18 @@ export function SlotGridMatrix({
                   {selectedSlots.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-slate-900">
-                        已选 {gridData.bookingDate} {selectedSlots[0].startLabel}–
+                        {isWaitlistMode ? "候补区间" : "已选"} {gridData.bookingDate}{" "}
+                        {selectedSlots[0].startLabel}–
                         {selectedSlots[selectedSlots.length - 1].endLabel}（{selectedSlots.length}{" "}
                         槽）
                       </span>
-                      <Badge variant="default">
+                      <Badge variant={isWaitlistMode ? "warning" : "default"}>
                         <Sparkles className="h-3 w-3" />
-                        本次消耗 {selectedCost} {quotaUnit}
+                        {isWaitlistMode ? "递补预计消耗" : "本次消耗"} {selectedCost} {quotaUnit}
                       </Badge>
+                      {isWaitlistMode && (
+                        <Badge variant="outline">支持跨相邻空槽匹配 · 10 分钟预锁</Badge>
+                      )}
                       {hasPickupInSelection && (
                         <Badge variant="warning">
                           <Flame className="h-3 w-3" />
@@ -625,7 +791,7 @@ export function SlotGridMatrix({
                     </div>
                   ) : (
                     <p className="text-slate-600">
-                      点击任意空闲或捡漏槽位作为起点，再点击同日另一可用槽位即可连续框选多槽。
+                      点击空闲或捡漏槽位可连续框选锁座；点击他人已占用且标注「点选候补」的槽位可发起候补排队（支持跨相邻空槽连选）。
                     </p>
                   )}
 
@@ -690,7 +856,7 @@ export function SlotGridMatrix({
 
                   {!user ? (
                     <Button type="button" onClick={onRequireLogin}>
-                      登录后锁座
+                      {isWaitlistMode ? "登录后加入候补" : "登录后锁座"}
                     </Button>
                   ) : (
                     <Button
@@ -699,14 +865,20 @@ export function SlotGridMatrix({
                         selectedSlots.length === 0 ||
                         Boolean(precheckBlocker) ||
                         createMutation.isPending ||
+                        joinWaitlistMutation.isPending ||
                         !gridData.resource.isEffectiveAvailable
                       }
                       onClick={() => void handleSubmitBooking()}
                     >
-                      {createMutation.isPending ? (
+                      {createMutation.isPending || joinWaitlistMutation.isPending ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          原子锁座中...
+                          {isWaitlistMode ? "加入候补中..." : "原子锁座中..."}
+                        </>
+                      ) : isWaitlistMode ? (
+                        <>
+                          <Hourglass className="h-4 w-4" />
+                          加入候补队列
                         </>
                       ) : (
                         <>

@@ -4,11 +4,18 @@ import type { ReservationStatus, VenuePolicy } from "@/lib/contracts";
 
 const mockTx = vi.hoisted(() => ({
   $queryRaw: vi.fn(),
+  $executeRawUnsafe: vi.fn(),
   user: {
     update: vi.fn(),
   },
   venue: {
     findUnique: vi.fn(),
+  },
+  resource: {
+    findUnique: vi.fn(),
+  },
+  spaceNode: {
+    findMany: vi.fn(),
   },
   reservation: {
     findFirst: vi.fn(),
@@ -17,6 +24,7 @@ const mockTx = vi.hoisted(() => ({
     updateMany: vi.fn(),
   },
   slotOccupancy: {
+    findMany: vi.fn(),
     deleteMany: vi.fn(),
   },
   creditLedger: {
@@ -32,6 +40,7 @@ const mockTx = vi.hoisted(() => ({
 const mockPrisma = vi.hoisted(() => ({
   venue: mockTx.venue,
   reservation: mockTx.reservation,
+  waitlistEntry: mockTx.waitlistEntry,
   $transaction: vi.fn(),
 }));
 
@@ -137,6 +146,9 @@ function setupEmptyLazySweep(userId = "user_demo_a", creditScore = 100, bannedUn
 describe("CheckInService 全生命周期履约单测（AC-FUL-01 ~ AC-FUL-08）", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockTx.$executeRawUnsafe.mockResolvedValue(0);
+    mockTx.waitlistEntry.updateMany.mockResolvedValue({ count: 0 });
+    mockTx.resource.findUnique.mockResolvedValue(null);
     mockPrisma.$transaction.mockImplementation(
       async (fn: (tx: typeof mockTx) => Promise<unknown>) => fn(mockTx),
     );
@@ -448,17 +460,21 @@ describe("CheckInService 全生命周期履约单测（AC-FUL-01 ~ AC-FUL-08）"
     ).rejects.toMatchObject({ status: 409, code: "STATE_TRANSITION_INVALID" });
     expect(txCommitted).toBe(true);
 
-    // 场馆活跃列表读时自动过滤已逾期未签到的幽灵单
+    // 场馆活跃列表读时检测到已逾期未签到幽灵单后触发场馆懒清扫并过滤返回真实活跃单
+    const futureRow = makeReservationRow({
+      id: "res_future",
+      startAt: shanghaiDateMinuteToUtcDate("2026-12-16", 960),
+      endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 1020),
+      checkinDeadlineAt: shanghaiDateMinuteToUtcDate("2026-12-16", 975),
+    });
     mockTx.venue.findUnique.mockResolvedValueOnce({ id: "venue_lib" });
-    mockTx.reservation.findMany.mockResolvedValueOnce([
-      rowConfirmed, // deadline 14:15 < 14:20 -> 应被过滤
-      makeReservationRow({
-        id: "res_future",
-        startAt: shanghaiDateMinuteToUtcDate("2026-12-16", 960),
-        endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 1020),
-        checkinDeadlineAt: shanghaiDateMinuteToUtcDate("2026-12-16", 975),
-      }),
-    ]);
+    mockTx.reservation.findMany
+      .mockResolvedValueOnce([rowConfirmed, futureRow]) // 首次读到含逾期单
+      .mockResolvedValueOnce([]) // sweepVenueExpiredState: expiredHoldings
+      .mockResolvedValueOnce([]) // endedCheckIns
+      .mockResolvedValueOnce([]) // expiredTempLeaves
+      .mockResolvedValueOnce([]) // overdueConfirmed
+      .mockResolvedValueOnce([futureRow]); // 清扫后重读
     const venueActive = await listVenueActiveReservations({
       venueId: "venue_lib",
       now: nowOverdue,

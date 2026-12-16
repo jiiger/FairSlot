@@ -42,6 +42,7 @@ function useInvalidateFulfillment() {
   const queryClient = useQueryClient();
   return () => {
     void queryClient.invalidateQueries({ queryKey: ["reservations"] });
+    void queryClient.invalidateQueries({ queryKey: ["waitlists"] });
     void queryClient.invalidateQueries({ queryKey: ["credit-ledger"] });
     void queryClient.invalidateQueries({ queryKey: ["resource-slots"] });
     void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
