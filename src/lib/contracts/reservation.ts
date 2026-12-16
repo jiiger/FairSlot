@@ -1,9 +1,15 @@
 import { z } from "zod";
-import type { ReservationStatus } from "./credit";
+import type {
+  CancelPenaltyTier,
+  CreditLedgerReason,
+  ReservationStatus,
+  RewardSkipReason,
+} from "./credit";
 import type { QuotaMode, SlotDurationMinutes } from "./policy";
 import type { NodeUnavailableReason } from "./venue";
 
 export const BOOKING_DATE_FORMAT_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+export const CHECKIN_CODE_INPUT_REGEX = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 
 export const BookingDateSchema = z
   .string()
@@ -131,4 +137,119 @@ export interface ReservationDto {
 
 export interface CreateReservationData {
   reservation: ReservationDto;
+}
+
+/**
+ * 管理员本场馆 6 位去混淆核销码验码请求体
+ */
+export const AdminCheckInRequestSchema = z
+  .object({
+    venueId: z.string().trim().min(1, "venueId 不能为空"),
+    checkinCode: z
+      .string()
+      .trim()
+      .transform((v) => v.toUpperCase())
+      .refine((v) => CHECKIN_CODE_INPUT_REGEX.test(v), {
+        message: "核销码必须为 6 位有效字符（不含 0/O/1/I）",
+      }),
+  })
+  .strict();
+
+export type AdminCheckInRequest = z.infer<typeof AdminCheckInRequestSchema>;
+
+/**
+ * 取消预约请求体（普通用户 USER_CANCELLED / 管理员故障免责 ADMIN_MAINTENANCE）
+ */
+export const CancelReasonInputSchema = z.enum(["USER_CANCELLED", "ADMIN_MAINTENANCE"]);
+export type CancelReasonInput = z.infer<typeof CancelReasonInputSchema>;
+
+export const CancelReservationRequestSchema = z
+  .object({
+    reason: CancelReasonInputSchema.default("USER_CANCELLED"),
+    note: z.string().trim().max(200, "备注不能超过 200 字").optional(),
+  })
+  .strict();
+
+export type CancelReservationRequest = z.infer<typeof CancelReservationRequestSchema>;
+
+export interface CancelPreviewDto {
+  tier: CancelPenaltyTier;
+  penalty: number;
+  nextScore: number;
+  willTriggerBan: boolean;
+}
+
+export interface ReservationListItemDto extends ReservationDto {
+  userId: string;
+  userName: string;
+  userEmail: string;
+  tempLeaveCount: number;
+  maxTempLeaveCount: number;
+  allowTempLeave: boolean;
+  tempLeaveMaxMinutes: number;
+  tempLeaveUntil: string | null;
+  checkedInAt: string | null;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  minRewardFulfillMinutes: number;
+  completedReward: number;
+  cancelPreview: CancelPreviewDto | null;
+}
+
+export interface ReservationsListData {
+  serverNow: string;
+  demoSelfCheckInEnabled: boolean;
+  reservations: ReservationListItemDto[];
+}
+
+export interface CheckInMutationData {
+  reservation: ReservationListItemDto;
+}
+
+export interface CheckoutMutationData {
+  reservation: ReservationListItemDto;
+  releasedSlots: number[];
+  rewardDelta: number;
+  nextCreditScore: number;
+  rewardSkippedReason: RewardSkipReason | null;
+}
+
+export interface CancelMutationData {
+  reservation: ReservationListItemDto;
+  cancelTier: CancelPenaltyTier;
+  penaltyDelta: number;
+  nextCreditScore: number;
+  isBanTriggeredOrExtended: boolean;
+  bannedUntil: string | null;
+}
+
+export interface CreditLedgerEntryDto {
+  id: string;
+  reservationId: string | null;
+  delta: number;
+  balanceAfter: number;
+  reason: CreditLedgerReason;
+  createdAt: string;
+  reservationSummary: {
+    id: string;
+    venueName: string;
+    resourceName: string;
+    bookingDate: string;
+    startLabel: string;
+    endLabel: string;
+  } | null;
+}
+
+export interface CreditLedgerResponseData {
+  serverNow: string;
+  user: {
+    id: string;
+    creditScore: number;
+    bannedUntil: string | null;
+    isBanned: boolean;
+  };
+  todayRewarded: number;
+  dailyRewardCap: number;
+  items: CreditLedgerEntryDto[];
 }
