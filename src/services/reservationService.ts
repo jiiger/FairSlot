@@ -356,12 +356,42 @@ export async function sweepUserExpiredStateInTx(
   return { creditScore, bannedUntil };
 }
 
+interface UserVenueReservationRow extends QuotaReservationSnapshot {
+  holdExpiresAt: Date | null;
+  checkinDeadlineAt: Date;
+  tempLeaveUntil: Date | null;
+}
+
+function projectReadTimeStatus(
+  row: UserVenueReservationRow,
+  now: Date,
+): QuotaReservationSnapshot["status"] {
+  const nowMs = now.getTime();
+  if (row.status === "HOLDING" && row.holdExpiresAt !== null && row.holdExpiresAt.getTime() <= nowMs) {
+    return "EXPIRED";
+  }
+  if (row.status === "CHECKED_IN" && row.endAt.getTime() <= nowMs) {
+    return "COMPLETED";
+  }
+  if (
+    row.status === "TEMP_LEAVE" &&
+    row.tempLeaveUntil !== null &&
+    row.tempLeaveUntil.getTime() <= nowMs
+  ) {
+    return row.tempLeaveUntil.getTime() >= row.endAt.getTime() ? "COMPLETED" : "NO_SHOW";
+  }
+  if (row.status === "CONFIRMED" && row.checkinDeadlineAt.getTime() < nowMs) {
+    return "NO_SHOW";
+  }
+  return row.status;
+}
+
 async function fetchUserVenueQuotaReservations(
   db: DbClient,
   userId: string,
   venueId: string,
   bookingDate: string,
-): Promise<QuotaReservationSnapshot[]> {
+): Promise<UserVenueReservationRow[]> {
   const { weekStart, weekEnd } = getShanghaiWeekRange(bookingDate);
   const rows = await db.reservation.findMany({
     where: {
@@ -383,6 +413,9 @@ async function fetchUserVenueQuotaReservations(
       endAt: true,
       quotaCost: true,
       status: true,
+      holdExpiresAt: true,
+      checkinDeadlineAt: true,
+      tempLeaveUntil: true,
     },
   });
   return rows;
@@ -499,12 +532,16 @@ export async function getResourceDayGrid(
       });
 
       if (user) {
-        const userReservations = await fetchUserVenueQuotaReservations(
+        const rawUserReservations = await fetchUserVenueQuotaReservations(
           prisma,
           user.id,
           ctx.venue.id,
           bookingDate,
         );
+        const userReservations: QuotaReservationSnapshot[] = rawUserReservations.map((r) => ({
+          ...r,
+          status: projectReadTimeStatus(r, input.now),
+        }));
         const usage = summarizeQuotaUsage(userReservations, ctx.venue.id, bookingDate, effectivePolicy);
         const cooldownExpired =
           user.bannedUntil !== null && user.bannedUntil.getTime() <= nowMs;
@@ -651,7 +688,7 @@ export async function createReservation(
           now: input.now,
         });
 
-        // 5. 先插入 Reservation 快照（含 6 位去混淆核销码碰撞自动重试）
+        // 5. 先插入 Reservation 快照（使用 SAVEPOINT 隔离 6 位去混淆核销码碰撞重试，避免 PG 25P02 中止事务）
         let createdReservation: {
           id: string;
           checkinCode: string;
@@ -660,6 +697,8 @@ export async function createReservation(
 
         for (let attempt = 0; attempt < MAX_CHECKIN_CODE_RETRIES; attempt += 1) {
           const candidateCode = generateCode();
+          const savepointName = `sp_checkin_code_${attempt}`;
+          await tx.$executeRawUnsafe(`SAVEPOINT ${savepointName}`);
           try {
             createdReservation = await tx.reservation.create({
               data: {
@@ -686,8 +725,11 @@ export async function createReservation(
                 createdAt: true,
               },
             });
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepointName}`);
             break;
           } catch (error) {
+            await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepointName}`);
             if (isCheckinCodeUniqueError(error) && attempt < MAX_CHECKIN_CODE_RETRIES - 1) {
               continue;
             }

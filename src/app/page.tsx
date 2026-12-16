@@ -190,7 +190,7 @@ export default function HomePage() {
 
           {/* Day 3：00:00 锚定单日时间网格选座矩阵 */}
           <SlotGridMatrix
-            key={selectedResource?.id ?? "none"}
+            key={`${selectedResource?.id ?? "none"}:${user?.id ?? "guest"}`}
             resourceId={selectedResource?.id ?? null}
             resourceFallback={selectedResource}
             user={user}

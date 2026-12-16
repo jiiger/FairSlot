@@ -11,6 +11,7 @@ import { ServiceError, toServiceError } from "../errors";
 
 const mockTx = vi.hoisted(() => ({
   $queryRaw: vi.fn(),
+  $executeRawUnsafe: vi.fn(),
   user: {
     findUnique: vi.fn(),
     update: vi.fn(),
@@ -206,6 +207,35 @@ describe("ReservationService & CheckinCode 单测", () => {
           endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 1140),
           quotaCost: 2,
           status: "CONFIRMED",
+          holdExpiresAt: null,
+          checkinDeadlineAt: shanghaiDateMinuteToUtcDate("2026-12-16", 1095),
+          tempLeaveUntil: null,
+        },
+        {
+          // 已过期的 HOLDING：读时应自动投影为 EXPIRED，不计配额与活跃单
+          id: "res_expired_hold",
+          venueId: "venue_bw",
+          bookingDate: "2026-12-16",
+          startAt: shanghaiDateMinuteToUtcDate("2026-12-16", 900),
+          endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 960),
+          quotaCost: 1,
+          status: "HOLDING",
+          holdExpiresAt: shanghaiDateMinuteToUtcDate("2026-12-16", 610),
+          checkinDeadlineAt: shanghaiDateMinuteToUtcDate("2026-12-16", 915),
+          tempLeaveUntil: null,
+        },
+        {
+          // 已自然结束的 CHECKED_IN（08:00-09:00）：读时应投影为 COMPLETED，保留配额但不占活跃单
+          id: "res_ended_checkin",
+          venueId: "venue_bw",
+          bookingDate: "2026-12-16",
+          startAt: shanghaiDateMinuteToUtcDate("2026-12-16", 480),
+          endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 540),
+          quotaCost: 1,
+          status: "CHECKED_IN",
+          holdExpiresAt: null,
+          checkinDeadlineAt: shanghaiDateMinuteToUtcDate("2026-12-16", 495),
+          tempLeaveUntil: null,
         },
       ]);
 
@@ -231,9 +261,10 @@ describe("ReservationService & CheckinCode 单测", () => {
       expect(slot19?.status).toBe("OCCUPIED");
       expect(slot19?.occupiedBySelf).toBe(false);
 
-      expect(grid.quotaSummary?.used).toBe(2);
-      expect(grid.quotaSummary?.remaining).toBe(8);
-      expect(grid.quotaSummary?.activeCount).toBe(1);
+      expect(grid.quotaSummary?.used).toBe(3); // res_self(2) + res_ended_checkin(1); res_expired_hold 排除
+      expect(grid.quotaSummary?.remaining).toBe(7);
+      expect(grid.quotaSummary?.activeCount).toBe(1); // 仅 res_self 活跃
+      expect(grid.quotaSummary?.activeSameVenueRanges).toHaveLength(1);
     });
 
     it("祖先节点停用时全天槽位标记为 UNAVAILABLE；非法日期返回 400；超窗口日期返回 422", async () => {
@@ -365,6 +396,13 @@ describe("ReservationService & CheckinCode 单测", () => {
       });
 
       expect(mockTx.reservation.create).toHaveBeenCalledTimes(2);
+      expect(mockTx.$executeRawUnsafe.mock.calls.map((c) => c[0])).toEqual([
+        "SAVEPOINT sp_checkin_code_0",
+        "ROLLBACK TO SAVEPOINT sp_checkin_code_0",
+        "RELEASE SAVEPOINT sp_checkin_code_0",
+        "SAVEPOINT sp_checkin_code_1",
+        "RELEASE SAVEPOINT sp_checkin_code_1",
+      ]);
     });
 
     it("拒绝非法请求体（400）与停用资源（422 RESOURCE_UNAVAILABLE）", async () => {
