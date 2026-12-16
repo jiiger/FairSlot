@@ -39,9 +39,13 @@ import {
 import { ServiceError, toServiceError } from "./errors";
 import {
   formatMinuteLabel,
+  projectReadTimeStatus,
   RESERVATION_TX_OPTIONS,
   sweepUserExpiredStateInTx,
 } from "./reservationService";
+
+type TxOutcome<T> = { ok: true; data: T } | { ok: false; error: ServiceError };
+const ACTIVE_STATUS_SET = new Set<ReservationStatus>(ACTIVE_RESERVATION_STATUSES);
 
 interface LockedUserRow {
   id: string;
@@ -283,10 +287,14 @@ export async function listVenueActiveReservations(input: {
       select: RESERVATION_DETAIL_SELECT,
     })) as unknown as ReservationDetailRow[];
 
+    const activeRows = rows.filter((row) =>
+      ACTIVE_STATUS_SET.has(projectReadTimeStatus(row, input.now)),
+    );
+
     return {
       serverNow: input.now.toISOString(),
       demoSelfCheckInEnabled: input.demoSelfCheckInEnabled,
-      reservations: rows.map((row) => toReservationListItemDto(row, null, input.now)),
+      reservations: activeRows.map((row) => toReservationListItemDto(row, null, input.now)),
     };
   } catch (error) {
     throw toServiceError(error);
@@ -389,7 +397,7 @@ async function performCheckInInTx(
   reservationId: string,
   ownerUserId: string,
   now: Date,
-): Promise<CheckInMutationData> {
+): Promise<TxOutcome<CheckInMutationData>> {
   const effectiveUser = await lockAndSweepUserInTx(tx, ownerUserId, now);
 
   const fresh = (await tx.reservation.findUnique({
@@ -397,17 +405,22 @@ async function performCheckInInTx(
     select: RESERVATION_DETAIL_SELECT,
   })) as unknown as ReservationDetailRow | null;
   if (!fresh) {
-    throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+    return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
   }
 
-  const policy = parsePolicySnapshot(fresh.policySnapshot);
-  const evaluation = evaluateCheckIn({
-    status: fresh.status,
-    startAt: fresh.startAt,
-    checkinDeadlineAt: fresh.checkinDeadlineAt,
-    checkinEarlyMinutes: policy.fulfillment.checkinEarlyMinutes,
-    now,
-  });
+  let evaluation: ReturnType<typeof evaluateCheckIn>;
+  try {
+    const policy = parsePolicySnapshot(fresh.policySnapshot);
+    evaluation = evaluateCheckIn({
+      status: fresh.status,
+      startAt: fresh.startAt,
+      checkinDeadlineAt: fresh.checkinDeadlineAt,
+      checkinEarlyMinutes: policy.fulfillment.checkinEarlyMinutes,
+      now,
+    });
+  } catch (error) {
+    return { ok: false, error: toServiceError(error) };
+  }
 
   const updated = await tx.reservation.updateMany({
     where: { id: fresh.id, status: "CONFIRMED" },
@@ -418,15 +431,21 @@ async function performCheckInInTx(
     },
   });
   if (updated.count === 0) {
-    throw new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已被其他操作变更，请刷新重试");
+    return {
+      ok: false,
+      error: new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已被其他操作变更，请刷新重试"),
+    };
   }
 
   return {
-    reservation: toReservationListItemDto(
-      { ...fresh, status: evaluation.nextStatus, checkedInAt: evaluation.checkedInAt },
-      effectiveUser,
-      now,
-    ),
+    ok: true,
+    data: {
+      reservation: toReservationListItemDto(
+        { ...fresh, status: evaluation.nextStatus, checkedInAt: evaluation.checkedInAt },
+        effectiveUser,
+        now,
+      ),
+    },
   };
 }
 
@@ -450,7 +469,7 @@ export async function adminCheckInByCode(input: {
   const { venueId, checkinCode } = parsed.data;
 
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CheckInMutationData>>(
       async (tx) => {
         const matched = await tx.reservation.findFirst({
           where: {
@@ -461,12 +480,19 @@ export async function adminCheckInByCode(input: {
           select: { id: true, userId: true },
         });
         if (!matched) {
-          throw new ServiceError(404, "NOT_FOUND", "本场馆未找到该有效核销码对应的待核销预约");
+          return {
+            ok: false,
+            error: new ServiceError(404, "NOT_FOUND", "本场馆未找到该有效核销码对应的待核销预约"),
+          };
         }
         return performCheckInInTx(tx, matched.id, matched.userId, input.now);
       },
       RESERVATION_TX_OPTIONS,
     );
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }
@@ -486,22 +512,29 @@ export async function selfCheckInReservation(input: {
   }
 
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CheckInMutationData>>(
       async (tx) => {
         const target = await tx.reservation.findUnique({
           where: { id: input.reservationId },
           select: { id: true, userId: true },
         });
         if (!target) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
         if (target.userId !== input.userId) {
-          throw new ServiceError(403, "FORBIDDEN", "仅允许核销本人的预约订单");
+          return {
+            ok: false,
+            error: new ServiceError(403, "FORBIDDEN", "仅允许核销本人的预约订单"),
+          };
         }
         return performCheckInInTx(tx, target.id, target.userId, input.now);
       },
       RESERVATION_TX_OPTIONS,
     );
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }
@@ -516,17 +549,20 @@ export async function requestTempLeave(input: {
   now: Date;
 }): Promise<CheckInMutationData> {
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CheckInMutationData>>(
       async (tx) => {
         const target = await tx.reservation.findUnique({
           where: { id: input.reservationId },
           select: { id: true, userId: true },
         });
         if (!target) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
         if (target.userId !== input.userId) {
-          throw new ServiceError(403, "FORBIDDEN", "仅允许操作本人的预约订单");
+          return {
+            ok: false,
+            error: new ServiceError(403, "FORBIDDEN", "仅允许操作本人的预约订单"),
+          };
         }
 
         const effectiveUser = await lockAndSweepUserInTx(tx, target.userId, input.now);
@@ -535,19 +571,24 @@ export async function requestTempLeave(input: {
           select: RESERVATION_DETAIL_SELECT,
         })) as unknown as ReservationDetailRow | null;
         if (!fresh) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
 
-        const policy = parsePolicySnapshot(fresh.policySnapshot);
-        const evalRes = evaluateTempLeave({
-          status: fresh.status,
-          endAt: fresh.endAt,
-          tempLeaveCount: fresh.tempLeaveCount,
-          allowTempLeave: policy.fulfillment.allowTempLeave,
-          maxTempLeaveCount: policy.fulfillment.maxTempLeaveCount,
-          tempLeaveMaxMinutes: policy.fulfillment.tempLeaveMaxMinutes,
-          now: input.now,
-        });
+        let evalRes: ReturnType<typeof evaluateTempLeave>;
+        try {
+          const policy = parsePolicySnapshot(fresh.policySnapshot);
+          evalRes = evaluateTempLeave({
+            status: fresh.status,
+            endAt: fresh.endAt,
+            tempLeaveCount: fresh.tempLeaveCount,
+            allowTempLeave: policy.fulfillment.allowTempLeave,
+            maxTempLeaveCount: policy.fulfillment.maxTempLeaveCount,
+            tempLeaveMaxMinutes: policy.fulfillment.tempLeaveMaxMinutes,
+            now: input.now,
+          });
+        } catch (error) {
+          return { ok: false, error: toServiceError(error) };
+        }
 
         const updated = await tx.reservation.updateMany({
           where: { id: fresh.id, status: "CHECKED_IN" },
@@ -559,24 +600,34 @@ export async function requestTempLeave(input: {
           },
         });
         if (updated.count === 0) {
-          throw new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试");
+          return {
+            ok: false,
+            error: new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试"),
+          };
         }
 
         return {
-          reservation: toReservationListItemDto(
-            {
-              ...fresh,
-              status: evalRes.nextStatus,
-              tempLeaveCount: evalRes.nextTempLeaveCount,
-              tempLeaveUntil: evalRes.tempLeaveUntil,
-            },
-            effectiveUser,
-            input.now,
-          ),
+          ok: true,
+          data: {
+            reservation: toReservationListItemDto(
+              {
+                ...fresh,
+                status: evalRes.nextStatus,
+                tempLeaveCount: evalRes.nextTempLeaveCount,
+                tempLeaveUntil: evalRes.tempLeaveUntil,
+              },
+              effectiveUser,
+              input.now,
+            ),
+          },
         };
       },
       RESERVATION_TX_OPTIONS,
     );
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }
@@ -591,17 +642,20 @@ export async function resumeFromTempLeave(input: {
   now: Date;
 }): Promise<CheckInMutationData> {
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CheckInMutationData>>(
       async (tx) => {
         const target = await tx.reservation.findUnique({
           where: { id: input.reservationId },
           select: { id: true, userId: true },
         });
         if (!target) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
         if (target.userId !== input.userId) {
-          throw new ServiceError(403, "FORBIDDEN", "仅允许操作本人的预约订单");
+          return {
+            ok: false,
+            error: new ServiceError(403, "FORBIDDEN", "仅允许操作本人的预约订单"),
+          };
         }
 
         const effectiveUser = await lockAndSweepUserInTx(tx, target.userId, input.now);
@@ -610,15 +664,20 @@ export async function resumeFromTempLeave(input: {
           select: RESERVATION_DETAIL_SELECT,
         })) as unknown as ReservationDetailRow | null;
         if (!fresh) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
 
-        const evalRes = evaluateResumeFromTempLeave({
-          status: fresh.status,
-          endAt: fresh.endAt,
-          tempLeaveUntil: fresh.tempLeaveUntil,
-          now: input.now,
-        });
+        let evalRes: ReturnType<typeof evaluateResumeFromTempLeave>;
+        try {
+          evalRes = evaluateResumeFromTempLeave({
+            status: fresh.status,
+            endAt: fresh.endAt,
+            tempLeaveUntil: fresh.tempLeaveUntil,
+            now: input.now,
+          });
+        } catch (error) {
+          return { ok: false, error: toServiceError(error) };
+        }
 
         const updated = await tx.reservation.updateMany({
           where: { id: fresh.id, status: "TEMP_LEAVE" },
@@ -629,19 +688,29 @@ export async function resumeFromTempLeave(input: {
           },
         });
         if (updated.count === 0) {
-          throw new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试");
+          return {
+            ok: false,
+            error: new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试"),
+          };
         }
 
         return {
-          reservation: toReservationListItemDto(
-            { ...fresh, status: evalRes.nextStatus, tempLeaveUntil: null },
-            effectiveUser,
-            input.now,
-          ),
+          ok: true,
+          data: {
+            reservation: toReservationListItemDto(
+              { ...fresh, status: evalRes.nextStatus, tempLeaveUntil: null },
+              effectiveUser,
+              input.now,
+            ),
+          },
         };
       },
       RESERVATION_TX_OPTIONS,
     );
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }
@@ -656,17 +725,20 @@ export async function earlyCheckoutReservation(input: {
   now: Date;
 }): Promise<CheckoutMutationData> {
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CheckoutMutationData>>(
       async (tx) => {
         const target = await tx.reservation.findUnique({
           where: { id: input.reservationId },
           select: { id: true, userId: true },
         });
         if (!target) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
         if (target.userId !== input.userId) {
-          throw new ServiceError(403, "FORBIDDEN", "仅允许签退本人的预约订单");
+          return {
+            ok: false,
+            error: new ServiceError(403, "FORBIDDEN", "仅允许签退本人的预约订单"),
+          };
         }
 
         const effectiveUser = await lockAndSweepUserInTx(tx, target.userId, input.now);
@@ -675,19 +747,25 @@ export async function earlyCheckoutReservation(input: {
           select: RESERVATION_DETAIL_SELECT,
         })) as unknown as ReservationDetailRow | null;
         if (!fresh) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
 
-        const policy = parsePolicySnapshot(fresh.policySnapshot);
-        const checkoutEval = evaluateEarlyCheckout({
-          status: fresh.status,
-          bookingDate: fresh.bookingDate,
-          startSlot: fresh.startSlot,
-          endSlot: fresh.endSlot,
-          endAt: fresh.endAt,
-          slotDurationMinutes: policy.slotDurationMinutes,
-          now: input.now,
-        });
+        let policy: VenuePolicy;
+        let checkoutEval: ReturnType<typeof evaluateEarlyCheckout>;
+        try {
+          policy = parsePolicySnapshot(fresh.policySnapshot);
+          checkoutEval = evaluateEarlyCheckout({
+            status: fresh.status,
+            bookingDate: fresh.bookingDate,
+            startSlot: fresh.startSlot,
+            endSlot: fresh.endSlot,
+            endAt: fresh.endAt,
+            slotDurationMinutes: policy.slotDurationMinutes,
+            now: input.now,
+          });
+        } catch (error) {
+          return { ok: false, error: toServiceError(error) };
+        }
 
         const updated = await tx.reservation.updateMany({
           where: { id: fresh.id, status: "CHECKED_IN" },
@@ -698,7 +776,10 @@ export async function earlyCheckoutReservation(input: {
           },
         });
         if (updated.count === 0) {
-          throw new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试");
+          return {
+            ok: false,
+            error: new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试"),
+          };
         }
 
         // 仅释放未开始槽位（保留原 quotaCost 不退还以防长锁短用）
@@ -737,23 +818,30 @@ export async function earlyCheckoutReservation(input: {
         }
 
         return {
-          reservation: toReservationListItemDto(
-            {
-              ...fresh,
-              status: checkoutEval.nextStatus,
-              completedAt: checkoutEval.completedAt,
-            },
-            { creditScore: nextCreditScore, bannedUntil: effectiveUser.bannedUntil },
-            input.now,
-          ),
-          releasedSlots: checkoutEval.releasedSlots,
-          rewardDelta,
-          nextCreditScore,
-          rewardSkippedReason,
+          ok: true,
+          data: {
+            reservation: toReservationListItemDto(
+              {
+                ...fresh,
+                status: checkoutEval.nextStatus,
+                completedAt: checkoutEval.completedAt,
+              },
+              { creditScore: nextCreditScore, bannedUntil: effectiveUser.bannedUntil },
+              input.now,
+            ),
+            releasedSlots: checkoutEval.releasedSlots,
+            rewardDelta,
+            nextCreditScore,
+            rewardSkippedReason,
+          },
         };
       },
       RESERVATION_TX_OPTIONS,
     );
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }
@@ -779,7 +867,7 @@ export async function cancelReservation(input: {
     );
   }
 
-  const { reason } = parsed.data;
+  const { reason, venueId: targetVenueId } = parsed.data;
   const isAdminMaintenance = reason === "ADMIN_MAINTENANCE";
 
   if (isAdminMaintenance && input.actorRole !== "ADMIN") {
@@ -787,20 +875,29 @@ export async function cancelReservation(input: {
   }
 
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CancelMutationData>>(
       async (tx) => {
         const target = await tx.reservation.findUnique({
           where: { id: input.reservationId },
-          select: { id: true, userId: true },
+          select: { id: true, userId: true, venueId: true },
         });
         if (!target) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
+        }
+        if (targetVenueId && target.venueId !== targetVenueId) {
+          return {
+            ok: false,
+            error: new ServiceError(404, "NOT_FOUND", "目标场馆不存在该预约记录"),
+          };
         }
         if (!isAdminMaintenance && target.userId !== input.actorUserId) {
-          throw new ServiceError(403, "FORBIDDEN", "仅允许取消本人的预约订单");
+          return {
+            ok: false,
+            error: new ServiceError(403, "FORBIDDEN", "仅允许取消本人的预约订单"),
+          };
         }
 
-        // 永远锁定订单归属人 User 行，先执行前置懒清扫（防止逾期单假取消逃避爽约重罚）
+        // 永远锁定订单归属人 User 行，先执行前置懒清扫（防止逾期单假取消逃避爽约重罚；若拒单则返回 ok:false 确保懒清扫持久化不回滚）
         const effectiveUser = await lockAndSweepUserInTx(tx, target.userId, input.now);
 
         const fresh = (await tx.reservation.findUnique({
@@ -808,19 +905,24 @@ export async function cancelReservation(input: {
           select: RESERVATION_DETAIL_SELECT,
         })) as unknown as ReservationDetailRow | null;
         if (!fresh) {
-          throw new ServiceError(404, "NOT_FOUND", "预约记录不存在");
+          return { ok: false, error: new ServiceError(404, "NOT_FOUND", "预约记录不存在") };
         }
 
-        const policy = parsePolicySnapshot(fresh.policySnapshot);
-        const penaltyEval = evaluateCancelPenalty({
-          reservationStatus: fresh.status,
-          cancelSource: isAdminMaintenance ? "ADMIN_MAINTENANCE" : "USER",
-          startAt: fresh.startAt,
-          now: input.now,
-          currentScore: effectiveUser.creditScore,
-          existingBannedUntil: effectiveUser.bannedUntil,
-          policy,
-        });
+        let penaltyEval: ReturnType<typeof evaluateCancelPenalty>;
+        try {
+          const policy = parsePolicySnapshot(fresh.policySnapshot);
+          penaltyEval = evaluateCancelPenalty({
+            reservationStatus: fresh.status,
+            cancelSource: isAdminMaintenance ? "ADMIN_MAINTENANCE" : "USER",
+            startAt: fresh.startAt,
+            now: input.now,
+            currentScore: effectiveUser.creditScore,
+            existingBannedUntil: effectiveUser.bannedUntil,
+            policy,
+          });
+        } catch (error) {
+          return { ok: false, error: toServiceError(error) };
+        }
 
         const updated = await tx.reservation.updateMany({
           where: { id: fresh.id, status: fresh.status },
@@ -832,7 +934,10 @@ export async function cancelReservation(input: {
           },
         });
         if (updated.count === 0) {
-          throw new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试");
+          return {
+            ok: false,
+            error: new ServiceError(409, "CONCURRENT_MODIFICATION", "预约状态已变更，请刷新重试"),
+          };
         }
 
         // 释放该订单全部 SlotOccupancy（CANCELLED 不在 6 状态集，配额自动全额退还）
@@ -849,30 +954,37 @@ export async function cancelReservation(input: {
         });
 
         return {
-          reservation: toReservationListItemDto(
-            {
-              ...fresh,
-              status: "CANCELLED",
-              cancelledAt: input.now,
-              cancelReason: reason,
-            },
-            {
-              creditScore: penaltyEval.nextScore,
-              bannedUntil: penaltyEval.nextBannedUntil,
-            },
-            input.now,
-          ),
-          cancelTier: penaltyEval.tier,
-          penaltyDelta: penaltyEval.delta,
-          nextCreditScore: penaltyEval.nextScore,
-          isBanTriggeredOrExtended: penaltyEval.isBanTriggeredOrExtended,
-          bannedUntil: penaltyEval.nextBannedUntil
-            ? penaltyEval.nextBannedUntil.toISOString()
-            : null,
+          ok: true,
+          data: {
+            reservation: toReservationListItemDto(
+              {
+                ...fresh,
+                status: "CANCELLED",
+                cancelledAt: input.now,
+                cancelReason: reason,
+              },
+              {
+                creditScore: penaltyEval.nextScore,
+                bannedUntil: penaltyEval.nextBannedUntil,
+              },
+              input.now,
+            ),
+            cancelTier: penaltyEval.tier,
+            penaltyDelta: penaltyEval.delta,
+            nextCreditScore: penaltyEval.nextScore,
+            isBanTriggeredOrExtended: penaltyEval.isBanTriggeredOrExtended,
+            bannedUntil: penaltyEval.nextBannedUntil
+              ? penaltyEval.nextBannedUntil.toISOString()
+              : null,
+          },
         };
       },
       RESERVATION_TX_OPTIONS,
     );
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }

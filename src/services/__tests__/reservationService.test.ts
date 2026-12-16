@@ -474,6 +474,15 @@ describe("ReservationService & CheckinCode 单测", () => {
         .mockResolvedValueOnce([]); // fetchUserVenueQuotaReservations
       mockTx.reservation.updateMany.mockResolvedValue({ count: 1 });
 
+      let txCommitted = false;
+      mockPrisma.$transaction.mockImplementationOnce(
+        async (fn: (tx: typeof mockTx) => Promise<unknown>) => {
+          const res = await fn(mockTx);
+          txCommitted = true;
+          return res;
+        },
+      );
+
       await expect(
         createReservation({
           userId: "user_demo_a",
@@ -486,6 +495,7 @@ describe("ReservationService & CheckinCode 单测", () => {
           now,
         }),
       ).rejects.toMatchObject({ status: 403, code: "USER_BANNED" });
+      expect(txCommitted).toBe(true);
 
       // 校验先回血 +2（77），后爽约扣 -30（47）并清退 WAITING 候补单
       expect(mockTx.creditLedger.create).toHaveBeenNthCalledWith(

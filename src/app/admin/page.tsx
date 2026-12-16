@@ -28,7 +28,7 @@ import {
   useVenueActiveReservations,
 } from "@/hooks/useFulfillment";
 import { useVenues } from "@/hooks/useVenues";
-import type { ReservationListItemDto, ReservationStatus } from "@/lib/contracts";
+import type { ReservationListItemDto, ReservationStatus, SafeUserDto } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -57,6 +57,79 @@ export default function AdminPage() {
   const { data: user, isLoading: authLoading } = useAuthUser();
   const setLoginDialogOpen = useAppStore((s) => s.setLoginDialogOpen);
 
+  if (!authLoading && !user) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Shield className="h-5 w-5 text-blue-600" />
+              管理员本场馆前台核销台
+            </CardTitle>
+            <CardDescription>
+              场馆核销签到、故障免责退订与后台策略配置仅对管理员（ADMIN）开放。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-medium">请使用管理员账号登录</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => setLoginDialogOpen(true)}>
+                  <LogIn className="h-3.5 w-3.5" />
+                  登录管理员账号
+                </Button>
+                <Link href="/">
+                  <Button variant="outline" size="sm">
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    返回场馆选座首页
+                  </Button>
+                </Link>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!authLoading && user && user.role !== "ADMIN") {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Shield className="h-5 w-5 text-blue-600" />
+              管理员本场馆前台核销台
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+              <div className="flex items-center gap-2 font-medium">
+                <ShieldAlert className="h-4 w-4" />
+                需要管理员权限
+              </div>
+              <p className="mt-1 text-xs text-rose-700">
+                当前登录账号（{user.name}）为普通用户（USER），无权访问前台核销与故障清退控制台。可在顶部演示切换栏一键切至「场馆管理员」。
+              </p>
+              <div className="mt-3">
+                <Link href="/">
+                  <Button variant="outline" size="sm">
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    返回场馆选座首页
+                  </Button>
+                </Link>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return <AdminWorkbench key={user?.id ?? "loading"} user={user} />;
+}
+
+function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
   const { data: venuesData } = useVenues();
   const venues = venuesData?.venues ?? [];
 
@@ -114,7 +187,10 @@ export default function AdminPage() {
     try {
       await cancelRes.mutateAsync({
         reservationId: item.id,
-        body: { reason: "ADMIN_MAINTENANCE" },
+        body: {
+          reason: "ADMIN_MAINTENANCE",
+          ...(effectiveVenueId ? { venueId: effectiveVenueId } : {}),
+        },
       });
       setConfirmMaintenanceId(null);
       setFeedback({
@@ -128,75 +204,6 @@ export default function AdminPage() {
       });
     }
   };
-
-  if (!authLoading && !user) {
-    return (
-      <div className="mx-auto max-w-3xl">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="h-5 w-5 text-blue-600" />
-              管理员本场馆前台核销台
-            </CardTitle>
-            <CardDescription>
-              场馆核销签到、故障免责退订与后台策略配置仅对管理员（ADMIN）开放。
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              <p className="font-medium">请使用管理员账号登录</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button size="sm" onClick={() => setLoginDialogOpen(true)}>
-                  <LogIn className="h-3.5 w-3.5" />
-                  登录管理员账号
-                </Button>
-                <Link href="/">
-                  <Button variant="outline" size="sm">
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    返回场馆选座首页
-                  </Button>
-                </Link>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  if (!authLoading && user && !isAdmin) {
-    return (
-      <div className="mx-auto max-w-3xl">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="h-5 w-5 text-blue-600" />
-              管理员本场馆前台核销台
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-              <div className="flex items-center gap-2 font-medium">
-                <ShieldAlert className="h-4 w-4" />
-                需要管理员权限
-              </div>
-              <p className="mt-1 text-xs text-rose-700">
-                当前登录账号（{user.name}）为普通用户（USER），无权访问前台核销与故障清退控制台。可在顶部演示切换栏一键切至「场馆管理员」。
-              </p>
-              <div className="mt-3">
-                <Link href="/">
-                  <Button variant="outline" size="sm">
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    返回场馆选座首页
-                  </Button>
-                </Link>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
 
   const venueReservations = venueReservationsData?.reservations ?? [];
 

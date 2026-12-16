@@ -424,14 +424,18 @@ export async function sweepUserExpiredStateInTx(
   return { creditScore, bannedUntil };
 }
 
-interface UserVenueReservationRow extends QuotaReservationSnapshot {
+export interface ReadTimeStatusRow {
+  status: QuotaReservationSnapshot["status"];
+  endAt: Date;
   holdExpiresAt: Date | null;
   checkinDeadlineAt: Date;
   tempLeaveUntil: Date | null;
 }
 
-function projectReadTimeStatus(
-  row: UserVenueReservationRow,
+interface UserVenueReservationRow extends QuotaReservationSnapshot, ReadTimeStatusRow {}
+
+export function projectReadTimeStatus(
+  row: ReadTimeStatusRow,
   now: Date,
 ): QuotaReservationSnapshot["status"] {
   const nowMs = now.getTime();
@@ -708,8 +712,10 @@ export async function createReservation(
   const { resourceId, bookingDate, startSlot, endSlot } = parsed.data;
   const generateCode = input.codeGenerator ?? generateCheckinCode;
 
+  type TxOutcome<T> = { ok: true; data: T } | { ok: false; error: ServiceError };
+
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction<TxOutcome<CreateReservationData>>(
       async (tx) => {
         // 1. User FOR UPDATE 行锁，串行化同一用户跨资源并发写操作
         const lockedRows = await tx.$queryRaw<LockedUserRow[]>`
@@ -720,41 +726,53 @@ export async function createReservation(
         `;
         const lockedUser = lockedRows[0];
         if (!lockedUser) {
-          throw new ServiceError(401, "UNAUTHORIZED", "账号不存在或登录态已失效");
+          return {
+            ok: false,
+            error: new ServiceError(401, "UNAUTHORIZED", "账号不存在或登录态已失效"),
+          };
         }
 
-        // 2. 前置单用户懒清扫
+        // 2. 前置单用户懒清扫（以下前置校验若拒单将返回 ok:false 让事务先提交懒清扫成果，避免 PG 回滚清扫）
         const effectiveUser = await sweepUserExpiredStateInTx(tx, lockedUser, input.now);
 
-        // 3. 解析资源、祖先空间树与有效策略，校验软停用穿透
-        const ctx = await resolveResourceContext(tx, resourceId);
-        if (!ctx.isEffectiveAvailable) {
-          throw new ServiceError(
-            422,
-            "RESOURCE_UNAVAILABLE",
-            "该资源或所属区域已暂停开放",
-            { unavailableReason: ctx.unavailableReason },
+        let ctx: ResolvedResourceContext;
+        let quotaResult: ReturnType<typeof validateAndCostQuota>;
+        try {
+          // 3. 解析资源、祖先空间树与有效策略，校验软停用穿透
+          ctx = await resolveResourceContext(tx, resourceId);
+          if (!ctx.isEffectiveAvailable) {
+            return {
+              ok: false,
+              error: new ServiceError(
+                422,
+                "RESOURCE_UNAVAILABLE",
+                "该资源或所属区域已暂停开放",
+                { unavailableReason: ctx.unavailableReason },
+              ),
+            };
+          }
+
+          // 4. 拉取同场馆周期与活跃订单并执行 QuotaStrategy 领域校验与计费
+          const existingReservations = await fetchUserVenueQuotaReservations(
+            tx,
+            input.userId,
+            ctx.venue.id,
+            bookingDate,
           );
+
+          quotaResult = validateAndCostQuota({
+            user: effectiveUser,
+            venueId: ctx.venue.id,
+            bookingDate,
+            startSlot,
+            endSlot,
+            policy: ctx.effectivePolicy,
+            existingReservations,
+            now: input.now,
+          });
+        } catch (error) {
+          return { ok: false, error: toServiceError(error) };
         }
-
-        // 4. 拉取同场馆周期与活跃订单并执行 QuotaStrategy 领域校验与计费
-        const existingReservations = await fetchUserVenueQuotaReservations(
-          tx,
-          input.userId,
-          ctx.venue.id,
-          bookingDate,
-        );
-
-        const quotaResult = validateAndCostQuota({
-          user: effectiveUser,
-          venueId: ctx.venue.id,
-          bookingDate,
-          startSlot,
-          endSlot,
-          policy: ctx.effectivePolicy,
-          existingReservations,
-          now: input.now,
-        });
 
         // 5. 先插入 Reservation 快照（使用 SAVEPOINT 隔离 6 位去混淆核销码碰撞重试，避免 PG 25P02 中止事务）
         let createdReservation: {
@@ -875,10 +893,15 @@ export async function createReservation(
           createdAt: createdReservation.createdAt.toISOString(),
         };
 
-        return { reservation: dto };
+        return { ok: true, data: { reservation: dto } };
       },
       RESERVATION_TX_OPTIONS,
     );
+
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.data;
   } catch (error) {
     throw toServiceError(error);
   }

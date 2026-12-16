@@ -18,6 +18,10 @@ export async function GET(request: Request) {
   const venueId = searchParams.get("venueId");
   const demoSelfCheckInEnabled = process.env.ENABLE_DEMO_SWITCH === "true";
 
+  if (scope !== "mine" && scope !== "venue") {
+    return jsonError(400, "VALIDATION_ERROR", "scope 仅支持 mine 或 venue");
+  }
+
   try {
     const clock = await getDbClock();
     if (scope === "venue") {

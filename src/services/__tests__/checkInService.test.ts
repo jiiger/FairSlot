@@ -45,6 +45,7 @@ import {
   earlyCheckoutReservation,
   getUserCreditLedger,
   listUserReservations,
+  listVenueActiveReservations,
   requestTempLeave,
   resumeFromTempLeave,
   selfCheckInReservation,
@@ -367,13 +368,33 @@ describe("CheckInService 全生命周期履约单测（AC-FUL-01 ~ AC-FUL-08）"
       data: { status: "CANCELLED" },
     });
 
-    // 管理员故障免责退订：0 扣分、不写扣分流水、删槽位
+    // 管理员故障免责退订：跨场馆 venueId 校验拦截返回 404
+    vi.clearAllMocks();
+    mockPrisma.$transaction.mockImplementation(
+      async (fn: (tx: typeof mockTx) => Promise<unknown>) => fn(mockTx),
+    );
+    mockTx.reservation.findUnique.mockResolvedValueOnce({
+      id: row.id,
+      userId: row.userId,
+      venueId: "venue_lib",
+    });
+    await expect(
+      cancelReservation({
+        reservationId: "res_1",
+        actorUserId: "user_demo_admin",
+        actorRole: "ADMIN",
+        rawBody: { reason: "ADMIN_MAINTENANCE", venueId: "venue_other" },
+        now,
+      }),
+    ).rejects.toMatchObject({ status: 404, code: "NOT_FOUND" });
+
+    // 管理员故障免责退订（本场馆匹配）：0 扣分、不写扣分流水、删槽位
     vi.clearAllMocks();
     mockPrisma.$transaction.mockImplementation(
       async (fn: (tx: typeof mockTx) => Promise<unknown>) => fn(mockTx),
     );
     mockTx.reservation.findUnique
-      .mockResolvedValueOnce({ id: row.id, userId: row.userId })
+      .mockResolvedValueOnce({ id: row.id, userId: row.userId, venueId: "venue_lib" })
       .mockResolvedValueOnce(row);
     setupEmptyLazySweep("user_demo_a", 65);
     mockTx.reservation.updateMany.mockResolvedValueOnce({ count: 1 });
@@ -382,7 +403,7 @@ describe("CheckInService 全生命周期履约单测（AC-FUL-01 ~ AC-FUL-08）"
       reservationId: "res_1",
       actorUserId: "user_demo_admin",
       actorRole: "ADMIN",
-      rawBody: { reason: "ADMIN_MAINTENANCE" },
+      rawBody: { reason: "ADMIN_MAINTENANCE", venueId: "venue_lib" },
       now,
     });
     expect(adminCancelled.cancelTier).toBe("EXEMPT");
@@ -397,9 +418,17 @@ describe("CheckInService 全生命周期履约单测（AC-FUL-01 ~ AC-FUL-08）"
     const rowConfirmed = makeReservationRow();
     const rowNoShow = makeReservationRow({ status: "NO_SHOW" });
 
-    // 取消逾期订单：前置懒清扫转 NO_SHOW 后，重读为 NO_SHOW -> 抛 409 STATE_TRANSITION_INVALID
+    // 取消逾期订单：前置懒清扫转 NO_SHOW 后事务正常提交（不回滚懒清扫），外部再抛 409 STATE_TRANSITION_INVALID
+    let txCommitted = false;
+    mockPrisma.$transaction.mockImplementationOnce(
+      async (fn: (tx: typeof mockTx) => Promise<unknown>) => {
+        const res = await fn(mockTx);
+        txCommitted = true;
+        return res;
+      },
+    );
     mockTx.reservation.findUnique
-      .mockResolvedValueOnce({ id: rowConfirmed.id, userId: rowConfirmed.userId })
+      .mockResolvedValueOnce({ id: rowConfirmed.id, userId: rowConfirmed.userId, venueId: "venue_lib" })
       .mockResolvedValueOnce(rowNoShow);
     mockTx.$queryRaw.mockResolvedValue([{ id: "user_demo_a", creditScore: 100, bannedUntil: null }]);
     mockTx.reservation.findMany
@@ -417,6 +446,25 @@ describe("CheckInService 全生命周期履约单测（AC-FUL-01 ~ AC-FUL-08）"
         now: nowOverdue,
       }),
     ).rejects.toMatchObject({ status: 409, code: "STATE_TRANSITION_INVALID" });
+    expect(txCommitted).toBe(true);
+
+    // 场馆活跃列表读时自动过滤已逾期未签到的幽灵单
+    mockTx.venue.findUnique.mockResolvedValueOnce({ id: "venue_lib" });
+    mockTx.reservation.findMany.mockResolvedValueOnce([
+      rowConfirmed, // deadline 14:15 < 14:20 -> 应被过滤
+      makeReservationRow({
+        id: "res_future",
+        startAt: shanghaiDateMinuteToUtcDate("2026-12-16", 960),
+        endAt: shanghaiDateMinuteToUtcDate("2026-12-16", 1020),
+        checkinDeadlineAt: shanghaiDateMinuteToUtcDate("2026-12-16", 975),
+      }),
+    ]);
+    const venueActive = await listVenueActiveReservations({
+      venueId: "venue_lib",
+      now: nowOverdue,
+      demoSelfCheckInEnabled: true,
+    });
+    expect(venueActive.reservations.map((r) => r.id)).toEqual(["res_future"]);
 
     // 个人预约列表含 cancelPreview
     vi.clearAllMocks();

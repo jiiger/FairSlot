@@ -166,6 +166,7 @@ export type CancelReasonInput = z.infer<typeof CancelReasonInputSchema>;
 export const CancelReservationRequestSchema = z
   .object({
     reason: CancelReasonInputSchema.default("USER_CANCELLED"),
+    venueId: z.string().trim().min(1, "venueId 不能为空").optional(),
     note: z.string().trim().max(200, "备注不能超过 200 字").optional(),
   })
   .strict();

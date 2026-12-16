@@ -42,6 +42,8 @@ import type {
   CreditLedgerReason,
   ReservationListItemDto,
   ReservationStatus,
+  RewardSkipReason,
+  SafeUserDto,
 } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
@@ -82,12 +84,58 @@ const LEDGER_REASON_LABELS: Record<CreditLedgerReason, string> = {
   COOLDOWN_RECOVERY: "冷却期满保底恢复",
 };
 
+const REWARD_SKIP_LABELS: Record<RewardSkipReason, string> = {
+  ZERO_POLICY_REWARD: "当前场馆未配置履约回血奖励",
+  UNDER_MIN_FULFILL_DURATION: "本次实际在场时长未达到最低回血要求",
+  DAILY_CAP_REACHED: "今日全平台履约回血已达 4 分上限（防拆单刷分）",
+  MAX_SCORE_REACHED: "当前信用分已达满分 100 分",
+};
+
 const ACTIVE_SET = new Set<ReservationStatus>(["HOLDING", "CONFIRMED", "CHECKED_IN", "TEMP_LEAVE"]);
 
 export default function ReservationsPage() {
   const { data: user, isLoading: authLoading } = useAuthUser();
   const setLoginDialogOpen = useAppStore((s) => s.setLoginDialogOpen);
 
+  if (!authLoading && !user) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <CalendarCheck2 className="h-5 w-5 text-blue-600" />
+              我的预约与信用账本
+            </CardTitle>
+            <CardDescription>
+              登录后可查看个人预约、6 位去混淆核销码、暂离/提前签退、取消扣分试算与信用分流水。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-medium">请先登录以查看个人预约与信用流水</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => setLoginDialogOpen(true)}>
+                  <LogIn className="h-3.5 w-3.5" />
+                  立即登录
+                </Button>
+                <Link href="/">
+                  <Button variant="outline" size="sm">
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    返回场馆选座首页
+                  </Button>
+                </Link>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return <ReservationsWorkbench key={user?.id ?? "loading"} user={user} />;
+}
+
+function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
   const [tab, setTab] = useState<"active" | "all">("active");
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [confirmCheckoutId, setConfirmCheckoutId] = useState<string | null>(null);
@@ -191,7 +239,9 @@ export default function ReservationsPage() {
       const rewardInfo =
         res.rewardDelta > 0
           ? `获得履约回血 +${res.rewardDelta} 分（最新信用 ${res.nextCreditScore} 分）`
-          : "本次未额外加分（未达最低在场时长、今日已达 4 分上限或已满分）";
+          : res.rewardSkippedReason
+            ? `本次未加分（${REWARD_SKIP_LABELS[res.rewardSkippedReason]}）`
+            : "本次未额外加分";
       setFeedback({
         type: "success",
         text: `提前签退完成！${slotInfo}；${rewardInfo}。`,
@@ -226,41 +276,6 @@ export default function ReservationsPage() {
       });
     }
   };
-
-  if (!authLoading && !user) {
-    return (
-      <div className="mx-auto max-w-3xl">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <CalendarCheck2 className="h-5 w-5 text-blue-600" />
-              我的预约与信用账本
-            </CardTitle>
-            <CardDescription>
-              登录后可查看个人预约、6 位去混淆核销码、暂离/提前签退、取消扣分试算与信用分流水。
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              <p className="font-medium">请先登录以查看个人预约与信用流水</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button size="sm" onClick={() => setLoginDialogOpen(true)}>
-                  <LogIn className="h-3.5 w-3.5" />
-                  立即登录
-                </Button>
-                <Link href="/">
-                  <Button variant="outline" size="sm">
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    返回场馆选座首页
-                  </Button>
-                </Link>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
 
   const allReservations = reservationsData?.reservations ?? [];
   const activeReservations = allReservations.filter((r) => ACTIVE_SET.has(r.status));
