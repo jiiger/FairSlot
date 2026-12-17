@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTIVE_RESERVATION_STATUSES,
+  AnalyticsQuerySchema,
   AttributeSchemaDefSchema,
+  DemoClockAdvanceRequestSchema,
   GLOBAL_CREDIT_BASELINE,
   QUOTA_COUNTING_STATUSES,
   SpaceNodeLayoutConfigSchema,
@@ -198,6 +200,17 @@ describe("src/lib/contracts 共享 Zod 契约测试", () => {
         ],
       }).success,
     ).toBe(false);
+  });
+
+  it("AnalyticsQuerySchema 与 DemoClockAdvanceRequestSchema 拦截非法范围", () => {
+    expect(AnalyticsQuerySchema.safeParse({ days: "7", venueSlug: "badminton-west" }).success).toBe(true);
+    expect(AnalyticsQuerySchema.safeParse({ days: "0" }).success).toBe(false);
+    expect(AnalyticsQuerySchema.safeParse({ days: "31" }).success).toBe(false);
+
+    expect(DemoClockAdvanceRequestSchema.safeParse({ deltaMinutes: 30 }).success).toBe(true);
+    expect(DemoClockAdvanceRequestSchema.safeParse({ deltaMinutes: 0 }).success).toBe(false);
+    expect(DemoClockAdvanceRequestSchema.safeParse({ deltaMinutes: -15 }).success).toBe(false);
+    expect(DemoClockAdvanceRequestSchema.safeParse({ deltaMinutes: 43201 }).success).toBe(false);
   });
 
   it("API 统一响应辅助函数输出规范结构", () => {

@@ -825,6 +825,14 @@ const SEED_FLOOR_LAYOUTS: Array<{ spaceNodeId: string; layout: SpaceNodeLayoutCo
   },
 ];
 
+export const SEED_USER_IDS = DEMO_USERS.map((u) => u.id);
+export const SEED_VENUE_IDS = SEED_VENUES.map((v) => v.id);
+export const SEED_SPACE_NODE_IDS = SEED_VENUES.flatMap((v) => v.nodes.map((n) => n.id));
+export const SEED_RESOURCE_IDS = SEED_VENUES.flatMap((v) => v.resources.map((r) => r.id));
+export const SEED_LAYOUT_KEYS = SEED_FLOOR_LAYOUTS.map((item) =>
+  buildSpaceLayoutConfigKey(item.spaceNodeId),
+);
+
 export interface SeedDatabaseOptions {
   /** 是否同时将虚拟时钟偏移归零（Day 6 一键重置演示数据时开启） */
   resetClock?: boolean;
