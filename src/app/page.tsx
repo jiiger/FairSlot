@@ -1,8 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import {
   Building2,
   Layers,
+  LayoutGrid,
+  Map as MapIcon,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -12,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AttributeFilterBar } from "@/components/venue/attribute-filter-bar";
+import { FloorMapView } from "@/components/venue/floor-map-view";
 import { ResourceCardList } from "@/components/venue/resource-card-list";
 import { SpaceTreeNav } from "@/components/venue/space-tree-nav";
 import { useAuthUser } from "@/hooks/useAuthUser";
@@ -42,6 +46,8 @@ export default function HomePage() {
   const clearAllVenueFilters = useAppStore((s) => s.clearAllVenueFilters);
   const setSelectedResourceId = useAppStore((s) => s.setSelectedResourceId);
   const setLoginDialogOpen = useAppStore((s) => s.setLoginDialogOpen);
+
+  const [viewMode, setViewMode] = useState<"list" | "map">("list");
 
   const { data: user } = useAuthUser();
   const { data: venuesData, isLoading: venuesLoading } = useVenues();
@@ -153,38 +159,76 @@ export default function HomePage() {
             onClearFilters={clearAttributeFilters}
           />
 
-          {/* 检索结果卡片列表 */}
+          {/* 检索结果：列表视图 / 轻量网格平面图一键切换 */}
           <Card>
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-blue-600" />
-                  可预约资源列表
+                  {viewMode === "list" ? "可预约资源列表" : "轻量网格平面相对位置视图"}
                 </CardTitle>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {selectedNodePath && (
                     <Badge variant="outline" className="font-mono text-[11px]">
                       {selectedNodePath}
                     </Badge>
                   )}
                   <Badge variant="secondary">共 {resourcesData?.total ?? 0} 项</Badge>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("list")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        viewMode === "list"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      列表
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("map")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        viewMode === "map"
+                          ? "bg-white text-blue-700 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <MapIcon className="h-3.5 w-3.5" />
+                      平面图
+                    </button>
+                  </div>
                 </div>
               </div>
               <CardDescription>
-                支持按空间子树前缀（text_pattern_ops）与动态属性（JSONB GIN）组合实时检索；点击资源卡片选中目标后将对接时间网格选座。
+                {viewMode === "list"
+                  ? "支持按空间子树前缀（text_pattern_ops）与动态属性（JSONB GIN）组合实时检索；点击资源卡片选中目标后直接对接下方时间网格选座。"
+                  : "按所选日期与时段实时三色亮灯（绿=空闲可约、橙=已占/可候补、灰=维护或不可约），点击任意格位立即联动下方选座网格。"}
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <ResourceCardList
-                resources={resources}
-                attributeSchema={activeVenue?.attributeSchema ?? []}
-                selectedResourceId={selectedResourceId}
-                onSelectResource={setSelectedResourceId}
-                onClearAllFilters={clearAllVenueFilters}
-                hasActiveFilters={hasActiveFilters}
-                isLoading={resourcesLoading}
-                errorMessage={resourcesError instanceof Error ? resourcesError.message : null}
-              />
+              {viewMode === "list" ? (
+                <ResourceCardList
+                  resources={resources}
+                  attributeSchema={activeVenue?.attributeSchema ?? []}
+                  selectedResourceId={selectedResourceId}
+                  onSelectResource={setSelectedResourceId}
+                  onClearAllFilters={clearAllVenueFilters}
+                  hasActiveFilters={hasActiveFilters}
+                  isLoading={resourcesLoading}
+                  errorMessage={resourcesError instanceof Error ? resourcesError.message : null}
+                />
+              ) : (
+                <FloorMapView
+                  key={`${effectiveSlug}:${selectedNodePath ?? "all"}`}
+                  venueSlug={effectiveSlug}
+                  selectedNodePath={selectedNodePath}
+                  selectedResourceId={selectedResourceId}
+                  onSelectResource={setSelectedResourceId}
+                />
+              )}
             </CardContent>
           </Card>
 
@@ -219,7 +263,7 @@ export default function HomePage() {
           <Layers className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
           <div className="text-xs leading-relaxed text-slate-600">
             <p className="font-semibold text-slate-900">多场景零代码扩展</p>
-            2 层球馆、4 层图书馆、5 层地下车库共用一套空间树与动态属性引擎，Day 5 将开放可视化新建场馆。
+            球馆、图书馆、地下车库及管理员现场新建的自定义场景（如琴房）共用一套空间树、动态属性与轻量网格平面图引擎。
           </div>
         </div>
       </section>

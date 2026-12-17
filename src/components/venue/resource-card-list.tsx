@@ -220,7 +220,7 @@ export function ResourceCardList({
               {isSelected && (
                 <span className="inline-flex items-center gap-1 font-medium text-blue-600">
                   <CalendarRange className="h-3 w-3" />
-                  Day 3 选座就绪
+                  已联动下方选座网格
                 </span>
               )}
             </div>

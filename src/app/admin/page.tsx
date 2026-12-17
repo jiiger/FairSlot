@@ -6,28 +6,34 @@ import {
   Building2,
   CheckCircle2,
   Clock3,
+  Grid2X2,
   KeyRound,
+  Layers,
   Loader2,
   LogIn,
   RefreshCw,
   Shield,
   ShieldAlert,
+  Sparkles,
   UserCheck,
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
+import { FloorLayoutEditor } from "@/components/admin/floor-layout-editor";
+import { SpacePolicyMaintenancePanel } from "@/components/admin/space-policy-maintenance-panel";
+import { VenueSchemaBuilder } from "@/components/admin/venue-schema-builder";
 import { formatShanghaiDate, getShanghaiMinuteOfDay } from "@/domain/time/shanghaiTime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { useAdminVenues } from "@/hooks/useAdminConfig";
 import { useAuthUser } from "@/hooks/useAuthUser";
 import {
   useAdminCheckIn,
   useCancelReservation,
   useVenueActiveReservations,
 } from "@/hooks/useFulfillment";
-import { useVenues } from "@/hooks/useVenues";
 import type { ReservationListItemDto, ReservationStatus, SafeUserDto } from "@/lib/contracts";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
@@ -129,10 +135,14 @@ export default function AdminPage() {
   return <AdminWorkbench key={user?.id ?? "loading"} user={user} />;
 }
 
+type AdminTab = "desk" | "builder" | "policy" | "layout";
+
 function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
-  const { data: venuesData } = useVenues();
+  const isAdmin = user?.role === "ADMIN";
+  const { data: venuesData } = useAdminVenues(isAdmin);
   const venues = venuesData?.venues ?? [];
 
+  const [activeTab, setActiveTab] = useState<AdminTab>("desk");
   const [selectedVenueId, setSelectedVenueId] = useState<string | null>(null);
   const effectiveVenueId = selectedVenueId ?? venues[0]?.id ?? null;
   const activeVenue = venues.find((v) => v.id === effectiveVenueId) ?? null;
@@ -143,13 +153,12 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
     null,
   );
 
-  const isAdmin = user?.role === "ADMIN";
   const {
     data: venueReservationsData,
     isLoading: listLoading,
     isFetching: listFetching,
     refetch,
-  } = useVenueActiveReservations(effectiveVenueId, isAdmin);
+  } = useVenueActiveReservations(effectiveVenueId, isAdmin && activeTab === "desk");
 
   const adminCheckIn = useAdminCheckIn();
   const cancelRes = useCancelReservation();
@@ -209,20 +218,20 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
 
   return (
     <div className="space-y-6">
-      {/* 顶部管理员值守场馆切换横幅 */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+      {/* 顶部管理员值守场馆切换横幅 + 四模块功能导航 */}
+      <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-900">
                 <Shield className="h-6 w-6 text-blue-600" />
-                场馆前台核销与故障清退台
+                场馆管理与调度控制台
               </h1>
               <Badge variant="success">ADMIN 已认证</Badge>
               {activeVenue && <Badge variant="default">值守：{activeVenue.name}</Badge>}
             </div>
             <p className="text-xs text-slate-500">
-              所有核销严格隔离在所选场馆作用域内（跨场馆核销码自动拒收 404）；故障维护退订执行 0 扣分并全额退还用户配额。
+              集成前台核销、零代码动态场景/Schema 构建器、节点白名单策略与故障免责软停用、轻量网格平面图摆位四大能力。
             </p>
           </div>
 
@@ -240,11 +249,69 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
               >
                 <Building2 className="h-3.5 w-3.5" />
                 {venue.name}
+                {!venue.isActive && <span className="ml-1 text-[10px] opacity-75">(停)</span>}
               </Button>
             ))}
           </div>
         </div>
+
+        {/* 4-Tab 功能导航 */}
+        <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+          <Button
+            size="sm"
+            variant={activeTab === "desk" ? "primary" : "outline"}
+            onClick={() => setActiveTab("desk")}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            前台核销与活跃单
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "builder" ? "primary" : "outline"}
+            onClick={() => setActiveTab("builder")}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            场景与属性 Schema 构建器
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "policy" ? "primary" : "outline"}
+            onClick={() => setActiveTab("policy")}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            空间树策略台与故障软停用
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "layout" ? "primary" : "outline"}
+            onClick={() => setActiveTab("layout")}
+          >
+            <Grid2X2 className="h-3.5 w-3.5" />
+            轻量网格平面图摆位
+          </Button>
+        </div>
       </section>
+
+      {activeTab === "builder" && (
+        <VenueSchemaBuilder
+          key={activeVenue?.id ?? "new-venue"}
+          activeVenue={activeVenue}
+          onVenueCreated={(created) => {
+            setSelectedVenueId(created.id);
+          }}
+        />
+      )}
+
+      {activeTab === "policy" && activeVenue && (
+        <SpacePolicyMaintenancePanel key={activeVenue.id} venue={activeVenue} />
+      )}
+
+      {activeTab === "layout" && activeVenue && (
+        <FloorLayoutEditor key={activeVenue.id} venue={activeVenue} />
+      )}
+
+      {activeTab === "desk" && (
+        <>
 
       {feedback && (
         <div
@@ -446,6 +513,8 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
           )}
         </CardContent>
       </Card>
+        </>
+      )}
     </div>
   );
 }

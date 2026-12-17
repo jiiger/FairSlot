@@ -13,10 +13,13 @@ import {
   resetVirtualClock,
   VIRTUAL_CLOCK_OFFSET_KEY,
 } from "@/lib/clock";
-import type {
-  AttributeSchemaDef,
-  SpaceNodePolicyOverride,
-  VenuePolicy,
+import {
+  buildSpaceLayoutConfigKey,
+  SpaceNodeLayoutConfigSchema,
+  type AttributeSchemaDef,
+  type SpaceNodeLayoutConfig,
+  type SpaceNodePolicyOverride,
+  type VenuePolicy,
 } from "@/lib/contracts";
 import { prisma } from "@/lib/prisma";
 
@@ -697,6 +700,131 @@ const SEED_VENUES: SeedVenueDef[] = [
   },
 ];
 
+const SEED_FLOOR_LAYOUTS: Array<{ spaceNodeId: string; layout: SpaceNodeLayoutConfig }> = [
+  // 西区羽毛球馆 A 区（4×6）
+  {
+    spaceNodeId: "node_bm_hall_a",
+    layout: {
+      rows: 4,
+      cols: 6,
+      landmarks: [
+        { id: "bm-a-ent", row: 3, col: 0, type: "ENTRANCE", label: "主入口" },
+        { id: "bm-a-desk", row: 3, col: 1, type: "DESK", label: "前台核销" },
+        { id: "bm-a-win1", row: 0, col: 1, type: "WINDOW", label: "北侧采光窗" },
+        { id: "bm-a-win2", row: 0, col: 4, type: "WINDOW", label: "北侧采光窗" },
+        { id: "bm-a-rest", row: 3, col: 5, type: "RESTROOM", label: "更衣/饮水" },
+      ],
+      placements: [
+        { resourceId: "res_bm_a1", row: 1, col: 1 },
+        { resourceId: "res_bm_a2", row: 1, col: 2 },
+        { resourceId: "res_bm_a3", row: 1, col: 3 },
+        { resourceId: "res_bm_a4", row: 1, col: 4 },
+      ],
+    },
+  },
+  // 西区羽毛球馆 B 区（4×5）
+  {
+    spaceNodeId: "node_bm_hall_b",
+    layout: {
+      rows: 4,
+      cols: 5,
+      landmarks: [
+        { id: "bm-b-ent", row: 3, col: 0, type: "ENTRANCE", label: "B区入口" },
+        { id: "bm-b-win", row: 0, col: 2, type: "WINDOW", label: "专业照明顶窗" },
+        { id: "bm-b-label", row: 3, col: 4, type: "LABEL", label: "木地板专属区" },
+      ],
+      placements: [
+        { resourceId: "res_bm_b1", row: 1, col: 1 },
+        { resourceId: "res_bm_b2", row: 1, col: 3 },
+      ],
+    },
+  },
+  // 主图书馆 2F 综合阅览区（5×6）
+  {
+    spaceNodeId: "node_lib_2f",
+    layout: {
+      rows: 5,
+      cols: 6,
+      landmarks: [
+        { id: "lib-2f-ent", row: 4, col: 0, type: "ENTRANCE", label: "2F扶梯口" },
+        { id: "lib-2f-elev", row: 4, col: 1, type: "ELEVATOR", label: "客梯" },
+        { id: "lib-2f-win1", row: 0, col: 1, type: "WINDOW", label: "南向落地窗" },
+        { id: "lib-2f-win2", row: 0, col: 3, type: "WINDOW", label: "南向落地窗" },
+        { id: "lib-2f-pillar", row: 2, col: 3, type: "PILLAR", label: "立柱" },
+        { id: "lib-2f-desk", row: 4, col: 5, type: "DESK", label: "借阅台" },
+      ],
+      placements: [
+        { resourceId: "res_lib_2f_a01", row: 1, col: 1 },
+        { resourceId: "res_lib_2f_a02", row: 1, col: 2 },
+        { resourceId: "res_lib_2f_a03", row: 1, col: 3 },
+        { resourceId: "res_lib_2f_b01", row: 3, col: 1 },
+        { resourceId: "res_lib_2f_b02", row: 3, col: 2 },
+      ],
+    },
+  },
+  // 主图书馆 3F 静音与考研专区（5×6）
+  {
+    spaceNodeId: "node_lib_3f",
+    layout: {
+      rows: 5,
+      cols: 6,
+      landmarks: [
+        { id: "lib-3f-elev", row: 4, col: 0, type: "ELEVATOR", label: "3F电梯" },
+        { id: "lib-3f-win1", row: 0, col: 1, type: "WINDOW", label: "静音窗景" },
+        { id: "lib-3f-win2", row: 0, col: 4, type: "WINDOW", label: "考研窗景" },
+        { id: "lib-3f-aisle", row: 2, col: 3, type: "AISLE", label: "分区隔断" },
+        { id: "lib-3f-label", row: 4, col: 4, type: "LABEL", label: "考研≥80分" },
+      ],
+      placements: [
+        { resourceId: "res_lib_3f_q01", row: 1, col: 1 },
+        { resourceId: "res_lib_3f_q02", row: 1, col: 2 },
+        { resourceId: "res_lib_3f_q03", row: 3, col: 1 },
+        { resourceId: "res_lib_3f_e01", row: 1, col: 4 },
+        { resourceId: "res_lib_3f_e02", row: 1, col: 5 },
+      ],
+    },
+  },
+  // 地下车库 B2 新能源与宽体车位区（5×6）
+  {
+    spaceNodeId: "node_pk_b2",
+    layout: {
+      rows: 5,
+      cols: 6,
+      landmarks: [
+        { id: "pk-b2-ent", row: 2, col: 0, type: "ENTRANCE", label: "B2坡道口" },
+        { id: "pk-b2-aisle1", row: 2, col: 1, type: "AISLE", label: "行车道" },
+        { id: "pk-b2-aisle2", row: 2, col: 2, type: "AISLE", label: "行车道" },
+        { id: "pk-b2-aisle3", row: 2, col: 3, type: "AISLE", label: "行车道" },
+        { id: "pk-b2-elev", row: 4, col: 5, type: "ELEVATOR", label: "直达电梯厅" },
+      ],
+      placements: [
+        { resourceId: "res_pk_b2_ev01", row: 1, col: 1 },
+        { resourceId: "res_pk_b2_ev02", row: 1, col: 2 },
+        { resourceId: "res_pk_b2_ev03", row: 1, col: 3 },
+        { resourceId: "res_pk_b2_w01", row: 3, col: 1 },
+        { resourceId: "res_pk_b2_w02", row: 3, col: 2 },
+      ],
+    },
+  },
+  // 地下车库 B1 A 区常规车位（4×5）
+  {
+    spaceNodeId: "node_pk_b1",
+    layout: {
+      rows: 4,
+      cols: 5,
+      landmarks: [
+        { id: "pk-b1-ent", row: 2, col: 0, type: "ENTRANCE", label: "B1主入口" },
+        { id: "pk-b1-elev", row: 0, col: 4, type: "ELEVATOR", label: "近电梯口" },
+      ],
+      placements: [
+        { resourceId: "res_pk_b1_a01", row: 1, col: 3 },
+        { resourceId: "res_pk_b1_a02", row: 1, col: 2 },
+        { resourceId: "res_pk_b1_a03", row: 1, col: 1 },
+      ],
+    },
+  },
+];
+
 export interface SeedDatabaseOptions {
   /** 是否同时将虚拟时钟偏移归零（Day 6 一键重置演示数据时开启） */
   resetClock?: boolean;
@@ -843,6 +971,23 @@ export async function seedDatabase(options?: SeedDatabaseOptions) {
         },
       });
     }
+  }
+
+  // 2.5 幂等写入三大预设场馆的开箱即用轻量网格平面图布局
+  for (const preset of SEED_FLOOR_LAYOUTS) {
+    const validatedLayout = SpaceNodeLayoutConfigSchema.parse(preset.layout);
+    await prisma.systemConfig.upsert({
+      where: { key: buildSpaceLayoutConfigKey(preset.spaceNodeId) },
+      update: {
+        value: JSON.stringify(validatedLayout),
+        updatedAt: now,
+      },
+      create: {
+        key: buildSpaceLayoutConfigKey(preset.spaceNodeId),
+        value: JSON.stringify(validatedLayout),
+        updatedAt: now,
+      },
+    });
   }
 
   // 3. 初始化（或重置）虚拟时钟偏移量配置

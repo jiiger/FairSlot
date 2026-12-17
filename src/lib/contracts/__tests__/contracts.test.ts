@@ -4,6 +4,7 @@ import {
   AttributeSchemaDefSchema,
   GLOBAL_CREDIT_BASELINE,
   QUOTA_COUNTING_STATUSES,
+  SpaceNodeLayoutConfigSchema,
   SpaceNodePolicyOverrideSchema,
   SpaceNodeSlugSchema,
   VenuePolicySchema,
@@ -152,6 +153,50 @@ describe("src/lib/contracts 共享 Zod 契约测试", () => {
       AttributeSchemaDefSchema.safeParse([
         { key: "floorType", label: "地板", type: "select", required: true, options: ["木地板"], defaultValue: "塑胶" },
       ]).success,
+    ).toBe(false);
+  });
+
+  it("SpaceNodeLayoutConfigSchema 校验行列边界、无重复与无格位重叠", () => {
+    expect(
+      SpaceNodeLayoutConfigSchema.safeParse({
+        rows: 4,
+        cols: 6,
+        landmarks: [{ id: "lm-1", row: 0, col: 0, type: "ENTRANCE", label: "主入口" }],
+        placements: [{ resourceId: "res-1", row: 1, col: 2 }],
+      }).success,
+    ).toBe(true);
+
+    // 坐标越界拦截
+    expect(
+      SpaceNodeLayoutConfigSchema.safeParse({
+        rows: 4,
+        cols: 4,
+        landmarks: [{ id: "lm-1", row: 4, col: 0, type: "WINDOW", label: "窗" }],
+        placements: [],
+      }).success,
+    ).toBe(false);
+
+    // 资源与地标格位重叠拦截
+    expect(
+      SpaceNodeLayoutConfigSchema.safeParse({
+        rows: 4,
+        cols: 4,
+        landmarks: [{ id: "lm-1", row: 1, col: 1, type: "PILLAR", label: "柱" }],
+        placements: [{ resourceId: "res-1", row: 1, col: 1 }],
+      }).success,
+    ).toBe(false);
+
+    // 同一资源重复摆位拦截
+    expect(
+      SpaceNodeLayoutConfigSchema.safeParse({
+        rows: 4,
+        cols: 4,
+        landmarks: [],
+        placements: [
+          { resourceId: "res-1", row: 0, col: 0 },
+          { resourceId: "res-1", row: 0, col: 1 },
+        ],
+      }).success,
     ).toBe(false);
   });
 
