@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:stress": "tsx --env-file=.env scripts/concurrency-stress.ts",
+    "test:e2e": "tsx --env-file=.env scripts/e2e-acceptance.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx --env-file=.env prisma/seed.ts"

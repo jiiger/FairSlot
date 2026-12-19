@@ -595,7 +595,7 @@ export function VenueSchemaBuilder({
 
       <form onSubmit={(e) => void handleSubmit(e)} className="grid gap-5 lg:grid-cols-12">
         {/* 左侧 8 列：基础信息 + Schema 构建器 + 默认策略配置 */}
-        <div className="space-y-5 lg:col-span-8">
+        <div className="min-w-0 space-y-5 lg:col-span-8">
           {/* 1. 基础信息 */}
           <Card>
             <CardHeader className="pb-3">
@@ -1150,7 +1150,7 @@ export function VenueSchemaBuilder({
         </div>
 
         {/* 右侧 4 列：所见即所得实时动态表单预览 */}
-        <div className="lg:col-span-4">
+        <div className="min-w-0 lg:col-span-4">
           <Card className="sticky top-20 border-blue-200/70">
             <CardHeader className="pb-3">
               <CardTitle className="flex items-center gap-2 text-sm">

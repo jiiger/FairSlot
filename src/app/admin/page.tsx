@@ -146,8 +146,8 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
 
   const [activeTab, setActiveTab] = useState<AdminTab>("desk");
   const [selectedVenueId, setSelectedVenueId] = useState<string | null>(null);
-  const effectiveVenueId = selectedVenueId ?? venues[0]?.id ?? null;
-  const activeVenue = venues.find((v) => v.id === effectiveVenueId) ?? null;
+  const activeVenue = venues.find((v) => v.id === selectedVenueId) ?? venues[0] ?? null;
+  const effectiveVenueId = activeVenue?.id ?? null;
 
   const [checkinCode, setCheckinCode] = useState("");
   const [confirmMaintenanceId, setConfirmMaintenanceId] = useState<string | null>(null);
@@ -220,7 +220,7 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
 
   return (
     <div className="space-y-6">
-      {/* 顶部管理员值守场馆切换横幅 + 四模块功能导航 */}
+      {/* 顶部管理员值守场馆切换横幅 + 五模块功能导航 */}
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="space-y-1.5">

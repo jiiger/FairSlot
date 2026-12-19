@@ -19,6 +19,7 @@ import {
 import { addShanghaiDays } from "@/domain/time/shanghaiTime";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useAuthUser } from "@/hooks/useAuthUser";
 import { useVenueFloorLayout } from "@/hooks/useVenueLayout";
 import type {
   FloorLandmark,
@@ -128,6 +129,7 @@ export function FloorMapView({
   selectedResourceId,
   onSelectResource,
 }: FloorMapViewProps) {
+  const { data: authUser } = useAuthUser();
   const [explicitNodeId, setExplicitNodeId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [slotRange, setSlotRange] = useState<{ start: number; end: number } | null>(null);
@@ -139,6 +141,7 @@ export function FloorMapView({
     date: selectedDate,
     startSlot: slotRange?.start ?? null,
     endSlot: slotRange?.end ?? null,
+    userId: authUser?.id ?? null,
   });
 
   const dateTabs = useMemo(() => {

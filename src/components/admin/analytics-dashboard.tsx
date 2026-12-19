@@ -412,7 +412,7 @@ export function AnalyticsDashboard({ venue }: AnalyticsDashboardProps) {
                       全平台信用分健康分布
                     </CardTitle>
                     <CardDescription>
-                      共 {data.creditDistribution.totalUsers} 名普通用户，当前冷却封禁{" "}
+                      共 {data.creditDistribution.totalUsers} 名注册用户，当前冷却封禁{" "}
                       <strong className="text-rose-600">
                         {data.creditDistribution.bannedUsers}
                       </strong>{" "}

@@ -40,6 +40,12 @@ const eslintConfig = defineConfig([
           selector: "NewExpression[callee.name='Date'][arguments.length=0]",
           message: "src/domain/ 严禁调用无参 new Date()，请注入 Clock.now() 时间参数。",
         },
+        {
+          selector:
+            "CallExpression[callee.property.name=/^(getHours|getDay|getDate|getMonth|getFullYear|getMinutes|getSeconds)$/]",
+          message:
+            "src/domain/ 严禁调用依赖宿主机本地时区的 Date 实例方法，请使用 shanghaiTime.ts 或 getUTC*。",
+        },
       ],
     },
   },

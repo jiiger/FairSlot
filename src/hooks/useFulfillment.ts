@@ -45,6 +45,9 @@ function useInvalidateFulfillment() {
     void queryClient.invalidateQueries({ queryKey: ["waitlists"] });
     void queryClient.invalidateQueries({ queryKey: ["credit-ledger"] });
     void queryClient.invalidateQueries({ queryKey: ["resource-slots"] });
+    void queryClient.invalidateQueries({
+      predicate: (q) => q.queryKey[0] === "venues" && q.queryKey[2] === "layout",
+    });
     void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
   };
 }

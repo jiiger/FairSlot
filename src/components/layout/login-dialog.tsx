@@ -61,6 +61,12 @@ export function LoginDialog() {
         serverNow: payload.data.serverNow ?? prev?.serverNow ?? null,
       }));
       void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
+      void queryClient.invalidateQueries({
+        predicate: (q) =>
+          (q.queryKey[0] === "venues" && q.queryKey[2] === "layout") ||
+          q.queryKey[0] === "admin" ||
+          q.queryKey[0] === "analytics",
+      });
       reset();
       setOpen(false);
     } catch {

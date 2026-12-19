@@ -430,7 +430,7 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
 
       {/* 主内容区：左侧我的预约（8列） + 右侧信用分账本（4列） */}
       <section className="grid gap-5 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-8">
+        <div className="min-w-0 space-y-4 lg:col-span-8">
           <Card>
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -828,7 +828,7 @@ function ReservationsWorkbench({ user }: { user: SafeUserDto | null }) {
         </div>
 
         {/* 右侧：个人信用分流水账本（CreditLedger） */}
-        <Card className="lg:col-span-4 lg:self-start">
+        <Card className="min-w-0 lg:col-span-4 lg:self-start">
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base">
               <History className="h-4 w-4 text-blue-600" />

@@ -256,6 +256,7 @@ export function SpacePolicyMaintenancePanel({ venue }: SpacePolicyMaintenancePan
 
     let payload: SpaceNodePolicyOverride | null = null;
     if (!clearAll) {
+      const prev = effectiveNode.policyOverride;
       const next: SpaceNodePolicyOverride = {};
       const openStart = timeStrToOptionalMinute(policyForm.openStart);
       const openEnd = timeStrToOptionalMinute(policyForm.openEnd);
@@ -263,20 +264,27 @@ export function SpacePolicyMaintenancePanel({ venue }: SpacePolicyMaintenancePan
       if (openEnd !== undefined) next.openEndMinute = openEnd;
 
       const weight = parseOptionalInt(policyForm.defaultWeight);
-      if (weight !== undefined) {
-        next.quota = { defaultWeight: weight };
+      const preservedWeightRules = prev?.quota?.weightRules;
+      if (weight !== undefined || preservedWeightRules !== undefined) {
+        next.quota = {
+          ...(weight !== undefined ? { defaultWeight: weight } : {}),
+          ...(preservedWeightRules !== undefined ? { weightRules: preservedWeightRules } : {}),
+        };
       }
 
       const grace = parseOptionalInt(policyForm.checkinGrace);
       const tlMax = parseOptionalInt(policyForm.tempLeaveMax);
       const tlCount = parseOptionalInt(policyForm.maxTempLeaveCount);
+      const preservedEarly = prev?.fulfillment?.checkinEarlyMinutes;
       if (
+        preservedEarly !== undefined ||
         grace !== undefined ||
         policyForm.allowTempLeave !== "inherit" ||
         tlMax !== undefined ||
         tlCount !== undefined
       ) {
         next.fulfillment = {
+          ...(preservedEarly !== undefined ? { checkinEarlyMinutes: preservedEarly } : {}),
           ...(grace !== undefined ? { checkinGraceMinutes: grace } : {}),
           ...(policyForm.allowTempLeave !== "inherit"
             ? { allowTempLeave: policyForm.allowTempLeave === "true" }
@@ -288,10 +296,26 @@ export function SpacePolicyMaintenancePanel({ venue }: SpacePolicyMaintenancePan
 
       const minScore = parseOptionalInt(policyForm.minScore);
       const noShow = parseOptionalInt(policyForm.noShowPenalty);
-      if (minScore !== undefined || noShow !== undefined) {
+      const preservedReward = prev?.credit?.completedReward;
+      const preservedCancelPenalty = prev?.credit?.cancelPenalty;
+      const preservedTempLeavePenalty = prev?.credit?.tempLeaveTimeoutPenalty;
+      if (
+        minScore !== undefined ||
+        noShow !== undefined ||
+        preservedReward !== undefined ||
+        preservedCancelPenalty !== undefined ||
+        preservedTempLeavePenalty !== undefined
+      ) {
         next.credit = {
           ...(minScore !== undefined ? { minScoreToBook: minScore } : {}),
+          ...(preservedReward !== undefined ? { completedReward: preservedReward } : {}),
+          ...(preservedCancelPenalty !== undefined
+            ? { cancelPenalty: preservedCancelPenalty }
+            : {}),
           ...(noShow !== undefined ? { noShowPenalty: noShow } : {}),
+          ...(preservedTempLeavePenalty !== undefined
+            ? { tempLeaveTimeoutPenalty: preservedTempLeavePenalty }
+            : {}),
         };
       }
       payload = Object.keys(next).length > 0 ? next : null;
@@ -502,7 +526,7 @@ export function SpacePolicyMaintenancePanel({ venue }: SpacePolicyMaintenancePan
 
       <div className="grid gap-5 lg:grid-cols-12">
         {/* 左侧 4 列：场馆无限层级空间树 */}
-        <Card className="lg:col-span-4 lg:self-start">
+        <Card className="min-w-0 lg:col-span-4 lg:self-start">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-sm">
@@ -626,7 +650,7 @@ export function SpacePolicyMaintenancePanel({ venue }: SpacePolicyMaintenancePan
         </Card>
 
         {/* 右侧 8 列：白名单策略台 + 节点维护 + 资源管理 */}
-        <div className="space-y-5 lg:col-span-8">
+        <div className="min-w-0 space-y-5 lg:col-span-8">
           {effectiveNode && (
             <>
               {/* 1. SpaceNodePolicyOverride 白名单策略配置台 */}

@@ -408,7 +408,7 @@ export async function handleSlotReleasedInTx(
   return offersCreated;
 }
 
-let lastOffersCreatedByBus = 0;
+const offersCreatedByTx = new WeakMap<Prisma.TransactionClient, number>();
 
 /**
  * 全局默认 Savepoint 同步领域事件总线（预挂载 WaitlistService 释槽递补处理器）
@@ -416,7 +416,7 @@ let lastOffersCreatedByBus = 0;
 export const waitlistEventBus = new SavepointEventBus();
 waitlistEventBus.subscribe("SLOT_RELEASED", async (tx, event) => {
   const created = await handleSlotReleasedInTx(tx, event);
-  lastOffersCreatedByBus += created;
+  offersCreatedByTx.set(tx, (offersCreatedByTx.get(tx) ?? 0) + created);
 });
 
 /**
@@ -426,11 +426,13 @@ export async function dispatchSlotReleasedInTx(
   tx: Prisma.TransactionClient,
   event: SlotReleasedEvent,
 ): Promise<SlotReleasedDispatchResult> {
-  lastOffersCreatedByBus = 0;
+  offersCreatedByTx.set(tx, 0);
   const summary = await waitlistEventBus.dispatch(tx, event);
+  const offersCreated = offersCreatedByTx.get(tx) ?? 0;
+  offersCreatedByTx.delete(tx);
   return {
     ...summary,
-    offersCreated: lastOffersCreatedByBus,
+    offersCreated,
   };
 }
 

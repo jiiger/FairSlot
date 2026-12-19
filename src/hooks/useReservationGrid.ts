@@ -85,11 +85,17 @@ export function useCreateReservation() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["resource-slots"] });
+      void queryClient.invalidateQueries({
+        predicate: (q) => q.queryKey[0] === "venues" && q.queryKey[2] === "layout",
+      });
       void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
     },
     onError: (error) => {
       if (error instanceof ApiRequestError && error.status === 409) {
         void queryClient.invalidateQueries({ queryKey: ["resource-slots"] });
+        void queryClient.invalidateQueries({
+          predicate: (q) => q.queryKey[0] === "venues" && q.queryKey[2] === "layout",
+        });
       }
     },
   });

@@ -514,6 +514,81 @@ async function main(): Promise<void> {
       });
     }
 
+    // 8c. 跌破 60 分触发 7 天冷却封禁 + 快进 7 天自动解封恢复 60 分闭环
+    {
+      const clockBeforeBan = await anon.request<{ serverNow: string; shanghaiDate: string }>("/api/demo/clock");
+      const nowBeforeBan = new Date(clockBeforeBan.body.data!.serverNow);
+      const banTargetDate = addShanghaiDays(clockBeforeBan.body.data!.shanghaiDate, 2);
+
+      const bobSecondNoShow = await bob.request<{ reservation: { id: string; checkinDeadlineAt: string } }>(
+        "/api/reservations",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            resourceId: court2.id,
+            bookingDate: banTargetDate,
+            startSlot: 15,
+            endSlot: 15,
+          }),
+        },
+      );
+      assert(bobSecondNoShow.status === 201, `Bob 第二笔预约失败: ${JSON.stringify(bobSecondNoShow.body)}`);
+
+      const deadline2Ms = new Date(bobSecondNoShow.body.data!.reservation.checkinDeadlineAt).getTime();
+      const advToBanMins = Math.max(1, Math.ceil((deadline2Ms - nowBeforeBan.getTime()) / 60_000) + 5);
+      await anon.request("/api/demo/clock/advance", {
+        method: "POST",
+        headers: { "x-demo-pin": DEMO_PIN },
+        body: JSON.stringify({ deltaMinutes: advToBanMins, runSweep: true }),
+      });
+
+      const bobBannedAttempt = await bob.request("/api/reservations", {
+        method: "POST",
+        body: JSON.stringify({
+          resourceId: court1.id,
+          bookingDate: addShanghaiDays(banTargetDate, 2),
+          startSlot: 10,
+          endSlot: 10,
+        }),
+      });
+      assert(
+        bobBannedAttempt.status === 403 && bobBannedAttempt.body.error?.code === "USER_BANNED",
+        `跌破 60 分后下单应返回 403 USER_BANNED，实际 ${bobBannedAttempt.status} ${bobBannedAttempt.body.error?.code ?? ""}`,
+      );
+
+      // 快进 7 天零 5 分钟（10085m）验证冷却期满自动解封保底恢复 60 分
+      const recoveryAdv = await anon.request<{ sweepSummary: { cooldownRecoveredUsers: number } }>(
+        "/api/demo/clock/advance",
+        {
+          method: "POST",
+          headers: { "x-demo-pin": DEMO_PIN },
+          body: JSON.stringify({ deltaMinutes: 7 * 24 * 60 + 5, runSweep: true }),
+        },
+      );
+      assert(
+        recoveryAdv.status === 200 && (recoveryAdv.body.data?.sweepSummary.cooldownRecoveredUsers ?? 0) >= 1,
+        "快进 7 天应触发冷却解封恢复",
+      );
+
+      const bobRecoveredLedger = await bob.request<{
+        user: { creditScore: number; bannedUntil: string | null };
+        items: Array<{ reason: string }>;
+      }>("/api/credit-ledger");
+      assert(
+        bobRecoveredLedger.status === 200 &&
+          bobRecoveredLedger.body.data?.user.creditScore === 60 &&
+          bobRecoveredLedger.body.data?.user.bannedUntil === null &&
+          bobRecoveredLedger.body.data.items.some((l) => l.reason === "COOLDOWN_RECOVERY"),
+        "7 天冷却届满后应保底恢复至 60 分并记录 COOLDOWN_RECOVERY",
+      );
+
+      checks.push({
+        id: "AC-E2E-06b",
+        title: "跌破 60 分 7 天封禁拦截与 +7d 冷却届满保底恢复 60 分",
+        detail: "70 → 40 分触发 403 USER_BANNED；快进 +7d 自动解封恢复 60 分并写入 COOLDOWN_RECOVERY 流水",
+      });
+    }
+
     // 9. 终态一键重置清理，保持演示库纯净
     {
       const finalReset = await anon.request<{ cleared: { customVenues: number }; clockReset: { currentOffsetMs: number } }>(

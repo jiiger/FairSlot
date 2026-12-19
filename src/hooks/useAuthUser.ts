@@ -62,6 +62,12 @@ export function useLogout() {
         user: null,
         serverNow: null,
       });
+      void queryClient.invalidateQueries({
+        predicate: (q) =>
+          (q.queryKey[0] === "venues" && q.queryKey[2] === "layout") ||
+          q.queryKey[0] === "admin" ||
+          q.queryKey[0] === "analytics",
+      });
     },
   });
 }
@@ -86,6 +92,12 @@ export function useDemoSwitch() {
       queryClient.setQueryData<AuthSessionState>(AUTH_ME_QUERY_KEY, {
         user: data.user,
         serverNow: data.serverNow ?? null,
+      });
+      void queryClient.invalidateQueries({
+        predicate: (q) =>
+          (q.queryKey[0] === "venues" && q.queryKey[2] === "layout") ||
+          q.queryKey[0] === "admin" ||
+          q.queryKey[0] === "analytics",
       });
     },
   });

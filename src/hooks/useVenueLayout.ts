@@ -19,9 +19,19 @@ export function useVenueFloorLayout(params: {
   date?: string | null;
   startSlot?: number | null;
   endSlot?: number | null;
+  userId?: string | null;
   enabled?: boolean;
 }) {
-  const { venueSlug, spaceNodeId, nodePath, date, startSlot, endSlot, enabled = true } = params;
+  const {
+    venueSlug,
+    spaceNodeId,
+    nodePath,
+    date,
+    startSlot,
+    endSlot,
+    userId,
+    enabled = true,
+  } = params;
 
   return useQuery({
     queryKey: [
@@ -33,6 +43,7 @@ export function useVenueFloorLayout(params: {
       date ?? "",
       startSlot ?? "",
       endSlot ?? "",
+      userId ?? "guest",
     ] as const,
     queryFn: () => {
       const qs = new URLSearchParams();

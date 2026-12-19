@@ -119,6 +119,19 @@ describe("PenaltyStrategy 白盒测试（BR-PEN-01 ~ BR-PEN-07）", () => {
       expect(under2h.tier).toBe("UNDER_2H");
       expect(under2h.penalty).toBe(15);
       expect(under2h.nextScore).toBe(75);
+
+      const postStart = evaluateCancelPenalty({
+        reservationStatus: "CONFIRMED",
+        cancelSource: "USER",
+        startAt,
+        now: new Date(startAt.getTime() + 60_000),
+        currentScore: 75,
+        existingBannedUntil: null,
+        policy,
+      });
+      expect(postStart.tier).toBe("UNDER_2H");
+      expect(postStart.penalty).toBe(15);
+      expect(postStart.nextScore).toBe(60);
     });
 
     it("AC-PEN-02: HOLDING 主动放弃与 ADMIN_MAINTENANCE 一律免责 0 扣分且绝不顺延封禁", () => {
@@ -407,6 +420,28 @@ describe("PenaltyStrategy 白盒测试（BR-PEN-01 ~ BR-PEN-07）", () => {
             currentScore: 80,
             existingBannedUntil: null,
             penalty: -5,
+            reason: "NO_SHOW_PENALTY",
+            now,
+          }),
+        "VALIDATION_ERROR",
+      );
+      expectDomainError(
+        () =>
+          applyCreditPenalty({
+            currentScore: 80.5,
+            existingBannedUntil: null,
+            penalty: 5,
+            reason: "NO_SHOW_PENALTY",
+            now,
+          }),
+        "VALIDATION_ERROR",
+      );
+      expectDomainError(
+        () =>
+          applyCreditPenalty({
+            currentScore: 80,
+            existingBannedUntil: null,
+            penalty: 1.5,
             reason: "NO_SHOW_PENALTY",
             now,
           }),
