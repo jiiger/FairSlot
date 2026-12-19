@@ -3,6 +3,7 @@
 import { useState } from "react";
 import {
   ArrowLeft,
+  BarChart3,
   Building2,
   CheckCircle2,
   Clock3,
@@ -19,6 +20,7 @@ import {
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
+import { AnalyticsDashboard } from "@/components/admin/analytics-dashboard";
 import { FloorLayoutEditor } from "@/components/admin/floor-layout-editor";
 import { SpacePolicyMaintenancePanel } from "@/components/admin/space-policy-maintenance-panel";
 import { VenueSchemaBuilder } from "@/components/admin/venue-schema-builder";
@@ -135,7 +137,7 @@ export default function AdminPage() {
   return <AdminWorkbench key={user?.id ?? "loading"} user={user} />;
 }
 
-type AdminTab = "desk" | "builder" | "policy" | "layout";
+type AdminTab = "desk" | "analytics" | "builder" | "policy" | "layout";
 
 function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
   const isAdmin = user?.role === "ADMIN";
@@ -231,7 +233,7 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
               {activeVenue && <Badge variant="default">值守：{activeVenue.name}</Badge>}
             </div>
             <p className="text-xs text-slate-500">
-              集成前台核销、零代码动态场景/Schema 构建器、节点白名单策略与故障免责软停用、轻量网格平面图摆位四大能力。
+              集成前台核销、ECharts 双口径经营看板、零代码动态场景/Schema 构建器、节点白名单策略与故障免责软停用、轻量网格平面图摆位五大能力。
             </p>
           </div>
 
@@ -255,7 +257,7 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
           </div>
         </div>
 
-        {/* 4-Tab 功能导航 */}
+        {/* 5-Tab 功能导航 */}
         <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
           <Button
             size="sm"
@@ -264,6 +266,14 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
           >
             <KeyRound className="h-3.5 w-3.5" />
             前台核销与活跃单
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "analytics" ? "primary" : "outline"}
+            onClick={() => setActiveTab("analytics")}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            双口径经营看板
           </Button>
           <Button
             size="sm"
@@ -291,6 +301,10 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
           </Button>
         </div>
       </section>
+
+      {activeTab === "analytics" && activeVenue && (
+        <AnalyticsDashboard key={activeVenue.id} venue={activeVenue} />
+      )}
 
       {activeTab === "builder" && (
         <VenueSchemaBuilder

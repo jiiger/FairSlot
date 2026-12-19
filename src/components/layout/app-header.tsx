@@ -22,6 +22,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DemoControlBar } from "@/components/layout/demo-control-bar";
 import { formatShanghaiDate, getShanghaiMinuteOfDay } from "@/domain/time/shanghaiTime";
 import { useAuthUser, useDemoSwitch, useLogout } from "@/hooks/useAuthUser";
 import { useVenues } from "@/hooks/useVenues";
@@ -297,7 +298,7 @@ export function AppHeader({ demoSwitchEnabled }: AppHeaderProps) {
             </button>
 
             {demoBarExpanded && (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200/60 py-2.5 text-xs text-amber-900">
+              <div className="space-y-2.5 border-t border-amber-200/60 py-2.5 text-xs text-amber-900">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">预设角色一键切换：</span>
                   {DEMO_ACCOUNT_OPTIONS.map((account) => {
@@ -321,9 +322,7 @@ export function AppHeader({ demoSwitchEnabled }: AppHeaderProps) {
                     <span className="text-rose-600">{demoSwitch.error.message}</span>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <Badge variant="warning">虚拟时钟 +15m / +1h / 一键重置（Day 6 接入 DEMO_PIN）</Badge>
-                </div>
+                <DemoControlBar expanded={demoBarExpanded} />
               </div>
             )}
           </div>
