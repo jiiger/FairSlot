@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "regions": ["sin1"],
+  "buildCommand": "pnpm db:generate && pnpm build",
+  "installCommand": "pnpm install --frozen-lockfile"
+}
