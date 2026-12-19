@@ -337,7 +337,7 @@ export function AnalyticsDashboard({ venue }: AnalyticsDashboardProps) {
 
           {/* 图表 3 & 4：空间分区拆解 + 用户信用分健康分布 */}
           <section className="grid gap-5 lg:grid-cols-12">
-            <Card className="lg:col-span-7">
+            <Card className="min-w-0 lg:col-span-7">
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Layers className="h-4 w-4 text-blue-600" />
@@ -403,7 +403,7 @@ export function AnalyticsDashboard({ venue }: AnalyticsDashboardProps) {
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-5">
+            <Card className="min-w-0 lg:col-span-5">
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>

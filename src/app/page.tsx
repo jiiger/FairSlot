@@ -124,7 +124,7 @@ export default function HomePage() {
 
       {/* 主工作区：左侧无限层级空间树（4列） + 右侧动态属性筛选与资源列表（8列） */}
       <section className="grid gap-5 lg:grid-cols-12">
-        <Card className="lg:col-span-4 lg:self-start">
+        <Card className="min-w-0 lg:col-span-4 lg:self-start">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
@@ -149,7 +149,7 @@ export default function HomePage() {
           </CardContent>
         </Card>
 
-        <div className="space-y-4 lg:col-span-8">
+        <div className="min-w-0 space-y-4 lg:col-span-8">
           {/* 动态属性筛选面板（按当前场馆 attributeSchema 自动生成） */}
           <AttributeFilterBar
             key={effectiveSlug}

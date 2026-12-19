@@ -369,7 +369,7 @@ function AdminWorkbench({ user }: { user: SafeUserDto | null }) {
               }
               placeholder="输入 6 位核销码（如 7K9M2P）"
               maxLength={6}
-              className="h-11 max-w-xs font-mono text-lg font-bold tracking-[0.25em] uppercase"
+              className="h-11 max-w-xs font-mono text-lg font-bold tracking-[0.25em] uppercase placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:normal-case"
             />
             <Button
               type="submit"

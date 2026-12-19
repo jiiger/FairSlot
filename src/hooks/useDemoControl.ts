@@ -13,8 +13,8 @@ export const DEMO_CLOCK_QUERY_KEY = ["demo", "clock"] as const;
 
 const PRESET_VENUE_SLUGS = new Set([
   "badminton-west",
-  "main-library",
-  "campus-parking",
+  "central-library",
+  "south-garage",
 ]);
 
 export function useDemoClockStatus(enabled: boolean) {

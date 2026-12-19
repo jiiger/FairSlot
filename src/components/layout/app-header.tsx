@@ -157,7 +157,7 @@ export function AppHeader({ demoSwitchEnabled }: AppHeaderProps) {
               value={activeVenue?.slug ?? activeVenueSlug}
               onChange={(e) => setActiveVenueSlug(e.target.value)}
               disabled={venues.length === 0}
-              className="h-8 rounded-lg border border-slate-200 bg-slate-50 pr-7 pl-8 text-xs font-medium text-slate-700 transition-colors hover:bg-white focus:border-blue-500 focus:outline-none disabled:opacity-60"
+              className="h-8 rounded-lg border border-slate-200 bg-slate-50 pr-7 pl-9 text-xs font-medium text-slate-700 transition-colors hover:bg-white focus:border-blue-500 focus:outline-none disabled:opacity-60"
             >
               {venues.length === 0 ? (
                 <option value={activeVenueSlug}>加载场馆中...</option>
